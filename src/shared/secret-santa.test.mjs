@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-	cryptoRandom, drawSecretSanta, exclusionKey, isSingleCycle, listNames, shuffled, validateAssignments,
+	cryptoRandom, drawSecretSanta as drawWithDefaults, exclusionKey, isSingleCycle, listNames, shuffled,
+	underConstrainedParticipants, validateAssignments,
 } from "./secret-santa.ts";
+
+/**
+ * Most tests exercise the raw algorithm on small graphs, so they relax the privacy minimums
+ * (4 people, 3 options each); the defaults have their own tests below.
+ */
+const drawSecretSanta = (input) => drawWithDefaults({ minParticipants: 3, minPartners: 1, ...input });
 
 /** Small deterministic PRNG so failures are reproducible. */
 function seeded(seed) {
@@ -46,14 +53,36 @@ function bruteForce(participants, exclusions) {
 	return { anyValid, anyCycle };
 }
 
-test("needs at least three participants", () => {
-	for (const count of [0, 1, 2]) {
-		const result = drawSecretSanta({ participants: people(count), random: seeded(1) });
+test("by default needs at least four participants (with three, everyone could deduce every pair)", () => {
+	for (const count of [0, 1, 2, 3]) {
+		const result = drawWithDefaults({ participants: people(count), random: seeded(1) });
 		assert.equal(result.ok, false);
 		assert.equal(result.code, "too-few");
-		assert.match(result.reason, /at least 3/);
+		assert.match(result.reason, /at least 4/);
 	}
-	assert.equal(drawSecretSanta({ participants: people(3), random: seeded(1) }).ok, true);
+	assert.equal(drawWithDefaults({ participants: people(4), random: seeded(1) }).ok, true);
+});
+
+test("by default everyone needs at least three possible matches", () => {
+	const names = new Map([["a", "Priya"], ["b", "Sam"], ["c", "Tom"], ["d", "Uma"], ["e", "Vic"]]);
+	const participants = ["a", "b", "c", "d", "e"];
+	assert.equal(drawWithDefaults({ participants, exclusions: [["a", "b"]], random: seeded(2) }).ok, true);
+	const squeezed = drawWithDefaults({ participants, exclusions: [["a", "b"], ["a", "c"]], names, random: seeded(2) });
+	assert.equal(squeezed.ok, false);
+	assert.equal(squeezed.code, "too-constrained");
+	assert.deepEqual(squeezed.participants, ["a"]);
+	assert.match(squeezed.reason, /at least 3 people they could draw\. Priya has fewer/);
+});
+
+test("underConstrainedParticipants counts options among current participants only", () => {
+	const participants = ["a", "b", "c", "d", "e"];
+	assert.deepEqual(underConstrainedParticipants(participants, []), []);
+	assert.deepEqual(underConstrainedParticipants(participants, [["a", "b"], ["b", "a"]]), [], "duplicates count once");
+	assert.deepEqual(underConstrainedParticipants(participants, [["a", "b"], ["c", "a"]]), ["a"]);
+	assert.deepEqual(underConstrainedParticipants(participants, [["a", "x"], ["a", "y"], ["a", "a"]]), [], "non-participants ignored");
+	assert.deepEqual(underConstrainedParticipants(["a", "b", "c", "d"], [["a", "b"]]), ["a", "b"]);
+	assert.deepEqual(underConstrainedParticipants(["a", "b", "c"], []), ["a", "b", "c"]);
+	assert.deepEqual(underConstrainedParticipants(["a", "b", "c"], [], 2), []);
 });
 
 test("rejects duplicate participants", () => {
@@ -94,7 +123,7 @@ test("reports someone excluded from everyone by name", () => {
 		random: seeded(3),
 	});
 	assert.equal(result.ok, false);
-	assert.equal(result.code, "isolated");
+	assert.equal(result.code, "too-constrained");
 	assert.deepEqual(result.participants, ["a"]);
 	assert.match(result.reason, /Priya is excluded from everyone else/);
 });
@@ -161,7 +190,7 @@ test("matches brute force on hundreds of random small cases", () => {
 			if (!result.singleCycle) fallback++;
 		} else {
 			impossible++;
-			assert.ok(["isolated", "impossible"].includes(result.code));
+			assert.ok(["too-constrained", "impossible"].includes(result.code));
 		}
 	}
 	assert.ok(impossible > 0 && fallback > 0, "the random cases exercise every branch");
@@ -221,6 +250,39 @@ test("a tiny work budget still yields a valid draw via the fallback", () => {
 	const result = drawSecretSanta({ participants, random: seeded(8), cycleWorkBudget: 0 });
 	assert.equal(result.ok, true);
 	assert.equal(validateAssignments(participants, [], result.assignments), undefined);
+});
+
+test("a bridge-person topology (no chain exists) stays within the CPU budget", () => {
+	// Two 100-person cliques that may only meet through one bridge person: the bridge is a cut
+	// vertex, so no single chain exists and the search must give up quickly and fall back.
+	const participants = people(201);
+	const bridge = participants[200];
+	const exclusions = [];
+	for (let i = 0; i < 100; i++) for (let j = 100; j < 200; j++) exclusions.push([participants[i], participants[j]]);
+	for (let seed = 0; seed < 5; seed++) {
+		const started = performance.now();
+		const result = drawWithDefaults({ participants, exclusions, random: seeded(seed) });
+		const elapsed = performance.now() - started;
+		assert.equal(result.ok, true);
+		assert.equal(result.singleCycle, false);
+		assert.equal(validateAssignments(participants, exclusions, result.assignments), undefined);
+		assert.ok(result.assignments.some((pair) => pair.giver === bridge));
+		assert.ok(elapsed < 60, `took ${elapsed.toFixed(1)}ms`);
+	}
+});
+
+test("the work budget bounds worst-case search time", () => {
+	const participants = people(200);
+	const random = seeded(99);
+	// Sparse random graph: hard for Hamiltonian search, but a matching exists.
+	const exclusions = [];
+	for (let i = 0; i < 200; i++) {
+		for (let j = i + 1; j < 200; j++) if (random() < 0.9) exclusions.push([participants[i], participants[j]]);
+	}
+	const started = performance.now();
+	const result = drawSecretSanta({ participants, exclusions, random: seeded(1) });
+	assert.ok(performance.now() - started < 150, "bounded");
+	if (result.ok) assert.equal(validateAssignments(participants, exclusions, result.assignments), undefined);
 });
 
 test("validateAssignments catches every kind of bad draw", () => {

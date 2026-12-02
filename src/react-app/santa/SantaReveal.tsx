@@ -21,9 +21,13 @@ export function SantaReveal({ state, reveal }: SantaRevealProps) {
 	const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
 	const match = state.myMatch;
 	const [phase, setPhase] = useState<"idle" | "opening" | "shown">("idle");
-	const [hidden, setHidden] = useState(false);
+	// An already-opened match still starts wrapped, so it isn't on screen every time the tab opens.
+	const [hidden, setHidden] = useState(true);
 	const [error, setError] = useState("");
 	const headingRef = useRef<HTMLHeadingElement>(null);
+	const giftRef = useRef<HTMLButtonElement>(null);
+	/** Returns focus to the present once it has re-rendered (after hiding, or a failed unwrap). */
+	const focusGift = () => requestAnimationFrame(() => giftRef.current?.focus());
 
 	useEffect(() => {
 		if (phase === "shown") headingRef.current?.focus();
@@ -53,7 +57,14 @@ export function SantaReveal({ state, reveal }: SantaRevealProps) {
 		} catch (caught) {
 			setError(errorMessage(caught, "Could not open your gift. Please try again."));
 			setPhase("idle");
+			focusGift();
 		}
+	};
+
+	const hide = () => {
+		setHidden(true);
+		setPhase("idle");
+		focusGift();
 	};
 
 	const showGift = !match.revealed || hidden || phase === "opening";
@@ -61,20 +72,25 @@ export function SantaReveal({ state, reveal }: SantaRevealProps) {
 		return (
 			<section className="card santa-reveal" aria-labelledby="santa-reveal-heading">
 				<p className="eyebrow">The names are out of the hat</p>
-				<h2 id="santa-reveal-heading">{match.revealed ? "Your match is wrapped back up" : "You’re someone’s Secret Santa"}</h2>
-				<p className="card-lead">Somewhere private? Tap the present to find out who you’re buying for.</p>
+				<h2 id="santa-reveal-heading">{match.revealed ? "Your match is safely wrapped" : "You’re someone’s Secret Santa"}</h2>
+				<p className="card-lead">
+					{match.revealed
+						? "Kept under wraps so nobody spots it over your shoulder. Tap the present to see who you’re buying for."
+						: "Somewhere private? Tap the present to find out who you’re buying for."}
+				</p>
 				<button
+					ref={giftRef}
 					type="button"
 					className={`santa-gift${phase === "opening" ? " santa-gift-opening" : ""}`}
 					onClick={unwrap}
 					disabled={phase === "opening"}
-					aria-label={phase === "opening" ? "Unwrapping…" : "Unwrap your Secret Santa match"}
+					aria-label={phase === "opening" ? "Unwrapping…" : match.revealed ? "Show my match" : "Unwrap your Secret Santa match"}
 				>
 					<span className="santa-gift-lid" aria-hidden="true"><span className="santa-gift-bow" /></span>
 					<span className="santa-gift-box" aria-hidden="true" />
 					<span className="santa-gift-sparkles" aria-hidden="true">✨</span>
 				</button>
-				<p className="santa-gift-hint" aria-hidden="true">{phase === "opening" ? "Unwrapping…" : "Tap to unwrap"}</p>
+				<p className="santa-gift-hint" aria-hidden="true">{phase === "opening" ? "Unwrapping…" : match.revealed ? "Show my match" : "Tap to unwrap"}</p>
 				<p className="field-error" role="alert">{error}</p>
 				<p className="visually-hidden" role="status" aria-live="polite">{phase === "opening" ? "Unwrapping your gift…" : ""}</p>
 			</section>
@@ -99,7 +115,7 @@ export function SantaReveal({ state, reveal }: SantaRevealProps) {
 					: <p className="santa-muted">No wishlist yet. They can add one any time and it’ll appear here, so check back closer to the day.</p>}
 			</div>
 			<div className="cluster">
-				<button type="button" className="btn btn-secondary btn-sm" onClick={() => { setHidden(true); setPhase("idle"); }}>
+				<button type="button" className="btn btn-secondary btn-sm" onClick={hide}>
 					<span aria-hidden="true">🎀</span> Hide again
 				</button>
 			</div>

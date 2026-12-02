@@ -17,7 +17,12 @@
  * the Worker can use a crypto-backed source ({@link cryptoRandom}).
  */
 
-export const SANTA_MIN_PARTICIPANTS = 3;
+/**
+ * Privacy minimums. With 3 people everyone can deduce every pair, and if someone has fewer than 3
+ * people they could possibly draw, whoever set the exclusions can narrow down (or force) their match.
+ */
+export const SANTA_MIN_PARTICIPANTS = 4;
+export const SANTA_MIN_PARTNERS = 3;
 export const SANTA_WISHLIST_MAX = 1000;
 export const SANTA_NOTES_MAX = 500;
 export const SANTA_MAX_EXCLUSIONS = 200;
@@ -29,7 +34,7 @@ export interface SantaPair {
 	receiver: string;
 }
 
-export type SantaDrawFailureCode = "too-few" | "duplicate" | "isolated" | "impossible";
+export type SantaDrawFailureCode = "too-few" | "duplicate" | "too-constrained" | "impossible";
 
 export type SantaDrawResult =
 	| {
@@ -54,8 +59,12 @@ export interface SantaDrawInput {
 	exclusions?: readonly (readonly [string, string])[];
 	/** Uniform random number in [0, 1). Defaults to Math.random (use cryptoRandom on the server). */
 	random?: () => number;
-	/** Work budget (neighbour inspections) for the single-cycle search before falling back (default 3,000,000). */
+	/** Work budget (loop iterations) for the single-cycle search before falling back (default 200,000). */
 	cycleWorkBudget?: number;
+	/** Minimum number of participants (default {@link SANTA_MIN_PARTICIPANTS}). */
+	minParticipants?: number;
+	/** Minimum allowed partners per participant (default {@link SANTA_MIN_PARTNERS}). */
+	minPartners?: number;
 	/** Optional display names used in failure reasons (defaults to the ids). */
 	names?: ReadonlyMap<string, string>;
 }
@@ -88,7 +97,32 @@ export function listNames(names: readonly string[]): string {
 	return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
+/**
+ * Participants left with fewer than `minPartners` people they could draw (or be drawn by), given
+ * the exclusions. Exclusions naming non-participants are ignored.
+ */
+export function underConstrainedParticipants(
+	participants: readonly string[],
+	exclusions: readonly (readonly [string, string])[],
+	minPartners = SANTA_MIN_PARTNERS,
+): string[] {
+	const present = new Set(participants);
+	const excludedCount = new Map<string, number>();
+	const seen = new Set<string>();
+	for (const [first, second] of exclusions) {
+		if (first === second || !present.has(first) || !present.has(second)) continue;
+		const key = exclusionKey(first, second);
+		if (seen.has(key)) continue;
+		seen.add(key);
+		excludedCount.set(first, (excludedCount.get(first) ?? 0) + 1);
+		excludedCount.set(second, (excludedCount.get(second) ?? 0) + 1);
+	}
+	return [...present].filter((id) => present.size - 1 - (excludedCount.get(id) ?? 0) < minPartners);
+}
+
 export function drawSecretSanta(input: SantaDrawInput): SantaDrawResult {
+	const minParticipants = input.minParticipants ?? SANTA_MIN_PARTICIPANTS;
+	const minPartners = Math.max(1, input.minPartners ?? SANTA_MIN_PARTNERS);
 	const random = input.random ?? Math.random;
 	const people = [...input.participants];
 	const nameOf = (id: string) => input.names?.get(id) ?? id;
@@ -98,11 +132,11 @@ export function drawSecretSanta(input: SantaDrawInput): SantaDrawResult {
 		const duplicates = [...new Set(people.filter((id) => (seen.has(id) ? true : (seen.add(id), false))))];
 		return { ok: false, code: "duplicate", reason: `${listNames(duplicates.map(nameOf))} appear${duplicates.length === 1 ? "s" : ""} more than once.`, participants: duplicates };
 	}
-	if (people.length < SANTA_MIN_PARTICIPANTS) {
+	if (people.length < minParticipants) {
 		return {
 			ok: false,
 			code: "too-few",
-			reason: `Secret Santa needs at least ${SANTA_MIN_PARTICIPANTS} people (${people.length} so far).`,
+			reason: `Secret Santa needs at least ${minParticipants} people (${people.length} so far).`,
 			participants: people,
 		};
 	}
@@ -116,18 +150,21 @@ export function drawSecretSanta(input: SantaDrawInput): SantaDrawResult {
 
 	// Exclusions are symmetric, so "can give to" and "can receive from" are the same set.
 	const options = new Map(people.map((id) => [id, people.filter((other) => allowed(id, other))]));
-	const isolated = people.filter((id) => options.get(id)!.length === 0);
-	if (isolated.length > 0) {
-		const names = listNames(isolated.map(nameOf));
+	const constrained = people.filter((id) => options.get(id)!.length < minPartners);
+	if (constrained.length > 0) {
+		const names = listNames(constrained.map(nameOf));
+		const one = constrained.length === 1;
 		return {
 			ok: false,
-			code: "isolated",
-			reason: `${names} ${isolated.length === 1 ? "is" : "are"} excluded from everyone else, so they can’t be matched. Remove an exclusion or add more people.`,
-			participants: isolated,
+			code: "too-constrained",
+			reason: minPartners === 1
+				? `${names} ${one ? "is" : "are"} excluded from everyone else, so they can’t be matched. Remove an exclusion or add more people.`
+				: `To keep matches secret, everyone needs at least ${minPartners} people they could draw. ${names} ${one ? "has" : "have"} fewer. Remove an exclusion or add more people.`,
+			participants: constrained,
 		};
 	}
 
-	const cycle = findHamiltonianCycle(people, options, random, input.cycleWorkBudget ?? 3_000_000);
+	const cycle = findHamiltonianCycle(people, options, random, input.cycleWorkBudget ?? 200_000);
 	if (cycle) {
 		const next = new Map(cycle.map((id, index) => [id, cycle[(index + 1) % cycle.length]]));
 		return { ok: true, singleCycle: true, assignments: people.map((giver) => ({ giver, receiver: next.get(giver)! })) };
@@ -239,8 +276,8 @@ function findHamiltonianCycle(
 	 */
 	const canStillFinish = (tail: string): boolean => {
 		for (const id of people) {
-			if (visited.has(id)) continue;
 			work++;
+			if (visited.has(id)) continue;
 			let links = freeDegree.get(id)!;
 			if (links >= 2) continue;
 			const partners = options.get(id)!;
@@ -316,6 +353,10 @@ export interface SantaSettingsDto {
 	notes: string | null;
 	status: SantaStatus;
 	drawnAt: number | null;
+	/** How many times names have been drawn (resets included), shown to everyone for transparency. */
+	drawCount: number;
+	/** When names were last drawn, even if the draw was later reset. */
+	lastDrawnAt: number | null;
 }
 
 export interface SantaParticipantDto {
@@ -339,7 +380,8 @@ export interface SantaExclusionDto {
 export interface SantaProgressDto {
 	revealedCount: number;
 	total: number;
-	notRevealed: { memberId: string; name: string }[];
+	/** Who hasn't opened their own match yet; null when the draw is broken (to avoid leaking pairs). */
+	notRevealed: { memberId: string; name: string }[] | null;
 }
 
 export interface SantaStateDto {
@@ -349,10 +391,10 @@ export interface SantaStateDto {
 	me: { participating: boolean; wishlist: string | null };
 	/** Only when drawn and the caller is a participant. Null when their match no longer exists. */
 	myMatch: SantaMatchDto | null;
-	/** True when the draw no longer covers every participant (someone left the party after drawing). */
+	/** True when the draw no longer covers every participant (should not happen; members in a draw can't be deleted). */
 	drawBroken: boolean;
-	/** Organiser only (otherwise null). */
-	exclusions: SantaExclusionDto[] | null;
+	/** "Keep apart" pairs. Visible to everyone, so nobody can quietly steer the draw. */
+	exclusions: SantaExclusionDto[];
 	/** Organiser only, once drawn (otherwise null). */
 	progress: SantaProgressDto | null;
 }

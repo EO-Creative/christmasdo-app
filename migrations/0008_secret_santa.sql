@@ -10,8 +10,14 @@ CREATE TABLE santa_settings (
 	notes TEXT CHECK (notes IS NULL OR length(notes) <= 500),
 	status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'drawn')),
 	drawn_at INTEGER,
+	-- Random id of the current draw; the draw batch only writes assignments for its own token.
+	draw_token TEXT,
+	-- Transparency: everyone sees how many times names were drawn (redraw-shopping is visible).
+	draw_count INTEGER NOT NULL DEFAULT 0 CHECK (draw_count >= 0),
+	last_drawn_at INTEGER,
 	updated_at INTEGER NOT NULL,
-	CHECK ((status = 'drawn') = (drawn_at IS NOT NULL))
+	CHECK ((status = 'drawn') = (drawn_at IS NOT NULL)),
+	CHECK ((status = 'drawn') = (draw_token IS NOT NULL))
 );
 
 CREATE TABLE santa_participants (
@@ -34,8 +40,11 @@ CREATE TABLE santa_exclusions (
 
 CREATE TABLE santa_assignments (
 	party_id TEXT NOT NULL REFERENCES parties(id) ON DELETE CASCADE,
-	giver_member_id TEXT NOT NULL REFERENCES party_members(id) ON DELETE CASCADE,
-	receiver_member_id TEXT NOT NULL REFERENCES party_members(id) ON DELETE CASCADE,
+	-- NO ACTION (not CASCADE): a member who is part of a draw can't be deleted, otherwise the
+	-- missing row would reveal who their Santa was. Deleting the whole party still cascades, because
+	-- NO ACTION is checked at the end of the statement, after party_id's cascade removed these rows.
+	giver_member_id TEXT NOT NULL REFERENCES party_members(id),
+	receiver_member_id TEXT NOT NULL REFERENCES party_members(id),
 	revealed_at INTEGER,
 	created_at INTEGER NOT NULL,
 	PRIMARY KEY (party_id, giver_member_id),

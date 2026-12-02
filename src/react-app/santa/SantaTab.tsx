@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 import type { SantaStateDto } from "../../shared/secret-santa.ts";
 import { errorMessage } from "../lib/api";
 import { formatMoney, formatShortDate, initials } from "../lib/format";
+import { DrawHistory, KeptApart } from "./SantaTransparency";
 import { useCurrentMember, usePartyContext } from "../party/party-context";
 import { SantaOrganiser } from "./SantaOrganiser";
 import { SantaReveal } from "./SantaReveal";
@@ -67,6 +68,7 @@ function SantaHero({ state }: { state: SantaStateDto }) {
 					{settings.exchangeDate && <li className="pill pill-festive">Swap on {formatShortDate(settings.exchangeDate)}</li>}
 				</ul>
 				{settings.notes && !drawn && <p className="santa-notes">{settings.notes}</p>}
+				<DrawHistory settings={settings} />
 			</div>
 			<span className="santa-hero-art" aria-hidden="true">🎁</span>
 		</section>
@@ -166,6 +168,7 @@ function SantaParticipants({ state, mutate }: { state: SantaStateDto; mutate: Re
 				</details>
 			)}
 			{drawn && <p className="field-hint">The draw is done, so the list is locked.</p>}
+			{!isAdmin && <KeptApart state={state} />}
 			<p className="field-error" role="alert">{error}</p>
 			<p className="santa-status" role="status" aria-live="polite">{status}</p>
 		</section>

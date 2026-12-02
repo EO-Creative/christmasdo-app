@@ -1,5 +1,5 @@
 import { useId, useState, type FormEvent } from "react";
-import { SANTA_MIN_PARTICIPANTS, SANTA_NOTES_MAX, type SantaStateDto } from "../../shared/secret-santa.ts";
+import { SANTA_MIN_PARTICIPANTS, SANTA_MIN_PARTNERS, SANTA_NOTES_MAX, type SantaStateDto } from "../../shared/secret-santa.ts";
 import { errorMessage } from "../lib/api";
 import { currencySymbol, parseMoneyToPence, penceToInput } from "../lib/format";
 import type { PartyApiInit } from "../party/party-context";
@@ -65,11 +65,11 @@ function DrawCard({ state, mutate }: SantaOrganiserProps) {
 						aria-valuemin={0} aria-valuemax={state.progress.total} aria-valuenow={state.progress.revealedCount}>
 						<span style={{ width: `${state.progress.total ? (state.progress.revealedCount / state.progress.total) * 100 : 0}%` }} />
 					</div>
-					{state.progress.notRevealed.length > 0 ? (
+					{state.progress.notRevealed === null ? null : state.progress.notRevealed.length > 0 ? (
 						<p className="santa-muted">Still wrapped: {state.progress.notRevealed.map((person) => person.name).join(", ")}. Give them a friendly nudge.</p>
 					) : <p className="santa-muted">Everyone’s opened theirs. 🎉</p>}
 					{state.drawBroken && (
-						<p className="alert alert-error">Someone left the party after the draw, so at least one person has no match. Reset and redraw to fix it.</p>
+						<p className="alert alert-error">This draw no longer covers everyone, so at least one person has no match. Reset and redraw to fix it.</p>
 					)}
 					<p className="santa-muted">For privacy, nobody (not even you) can see the full list of who’s buying for whom.</p>
 				</>
@@ -88,7 +88,7 @@ function DrawCard({ state, mutate }: SantaOrganiserProps) {
 				<div className="santa-confirm" role="group" aria-labelledby={`${id}-confirm`}>
 					<p id={`${id}-confirm`}>
 						{confirming === "draw"
-							? `Draw names for ${count} people? Joining, leaving and exclusions lock until you reset.`
+							? `Draw names for ${count} people? Joining, leaving and exclusions lock until you reset. Everyone will see how many times names have been drawn.`
 							: "Reset the draw? Every match is deleted and everyone will need to open a new one after you redraw."}
 					</p>
 					<div className="cluster">
@@ -185,7 +185,7 @@ function ExclusionsCard({ state, mutate }: SantaOrganiserProps) {
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
 	const drawn = state.settings.status === "drawn";
-	const exclusions = state.exclusions ?? [];
+	const exclusions = state.exclusions;
 	const nameOf = (memberId: string) => members.find((member) => member.id === memberId)?.name ?? "Someone";
 	// Participants first (most relevant), then everyone else, so couples can be set up before joining.
 	const participantIds = new Set(state.participants.map((participant) => participant.memberId));
@@ -225,7 +225,7 @@ function ExclusionsCard({ state, mutate }: SantaOrganiserProps) {
 	return (
 		<article className="card" aria-labelledby={`${id}-heading`}>
 			<h3 id={`${id}-heading`}>Keep apart</h3>
-			<p className="card-lead">Couples, housemates, or anyone who’d rather not buy for each other. Works both ways.</p>
+			<p className="card-lead">Couples, housemates, or anyone who’d rather not buy for each other. Works both ways. Everyone can see these rules, and each person must keep at least {SANTA_MIN_PARTNERS} people they could draw, so matches stay secret.</p>
 			{exclusions.length > 0 ? (
 				<ul className="santa-pairs">
 					{exclusions.map((pair) => (

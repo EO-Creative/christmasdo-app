@@ -64,12 +64,12 @@ test("GET returns sensible defaults for a member and requires membership", async
 	assert.equal(state.status, 200, state.text);
 	assert.equal(state.headers.get("cache-control"), "no-store");
 	assert.deepEqual(state.data.state, {
-		settings: { spendLimitPence: null, exchangeDate: null, notes: null, status: "open", drawnAt: null },
+		settings: { spendLimitPence: null, exchangeDate: null, notes: null, status: "open", drawnAt: null, drawCount: 0, lastDrawnAt: null },
 		participants: [],
 		me: { participating: false, wishlist: null },
 		myMatch: null,
 		drawBroken: false,
-		exclusions: null,
+		exclusions: [],
 		progress: null,
 	});
 
@@ -195,7 +195,7 @@ test("settings are organiser-only, validated and partially updatable", async () 
 	});
 	assert.equal(saved.status, 200, saved.text);
 	assert.deepEqual(saved.data.state.settings, {
-		spendLimitPence: 1500, exchangeDate: "2026-12-18", notes: "Wrap it nicely!", status: "open", drawnAt: null,
+		spendLimitPence: 1500, exchangeDate: "2026-12-18", notes: "Wrap it nicely!", status: "open", drawnAt: null, drawCount: 0, lastDrawnAt: null,
 	});
 	const partial = await call(DB, "PUT", `${ctx.base}/settings`, { adminToken: ctx.adminToken, body: { notes: null } });
 	assert.equal(partial.data.state.settings.spendLimitPence, 1500);
@@ -205,7 +205,7 @@ test("settings are organiser-only, validated and partially updatable", async () 
 	assert.equal(cleared.data.state.settings.exchangeDate, null);
 });
 
-test("exclusions are organiser-only, symmetric, validated and only visible to the organiser", async () => {
+test("exclusions are organiser-managed, symmetric, validated and visible to everyone", async () => {
 	const DB = createTestD1();
 	const ctx = await setup(DB);
 	const { Priya, Sam } = ctx.byName;
@@ -227,8 +227,9 @@ test("exclusions are organiser-only, symmetric, validated and only visible to th
 	assert.equal(again.status, 200);
 	assert.equal(again.data.state.exclusions.length, 1);
 
+	// Everyone can see the "keep apart" rules, so the organiser can't quietly steer the draw.
 	const guestView = await call(DB, "GET", ctx.base, { browserId: Priya.browserId });
-	assert.equal(guestView.data.state.exclusions, null);
+	assert.deepEqual(guestView.data.state.exclusions, [{ memberA: low, memberB: high }]);
 
 	assert.equal((await call(DB, "DELETE", `${url}/${Sam.id}/${Priya.id}`, { browserId: Priya.browserId })).status, 403);
 	assert.equal((await call(DB, "DELETE", `${url}/${Sam.id}/${Priya.id}`, { adminToken: ctx.adminToken })).status, 200);
@@ -338,25 +339,36 @@ test("the organiser sees who has opened their match, not who drew whom", async (
 	assert.equal(guest.progress, null);
 });
 
-test("drawing needs three people and explains impossible exclusions", async () => {
+test("drawing needs four people and refuses exclusions that would narrow anyone's options", async () => {
 	const DB = createTestD1();
-	const ctx = await setup(DB, ["Priya", "Sam"]);
-	await call(DB, "POST", `${ctx.base}/participants`, { browserId: ctx.byName.Priya.browserId });
-	await call(DB, "POST", `${ctx.base}/participants`, { browserId: ctx.byName.Sam.browserId });
+	const ctx = await setup(DB, ["Priya", "Sam", "Tom", "Uma"]);
+	const { Olivia, Priya, Sam, Tom, Uma } = ctx.byName;
+	for (const person of [Priya, Sam, Tom]) await call(DB, "POST", `${ctx.base}/participants`, { browserId: person.browserId });
 	const tooFew = await call(DB, "POST", `${ctx.base}/draw`, { adminToken: ctx.adminToken });
 	assert.equal(tooFew.status, 409);
-	assert.match(tooFew.data.error, /at least 3 people/);
+	assert.match(tooFew.data.error, /at least 4 people/);
 
-	await call(DB, "POST", `${ctx.base}/participants`, { browserId: organiserBrowser });
-	await call(DB, "POST", `${ctx.base}/exclusions`, { adminToken: ctx.adminToken, body: { memberA: ctx.byName.Priya.id, memberB: ctx.byName.Sam.id } });
-	const impossible = await call(DB, "POST", `${ctx.base}/draw`, { adminToken: ctx.adminToken });
-	assert.equal(impossible.status, 409);
-	assert.match(impossible.data.error, /no way to match everyone/);
+	// With 4 participants each has exactly 3 options, so any exclusion between them is refused.
+	await call(DB, "POST", `${ctx.base}/participants`, { browserId: Olivia.browserId });
+	const squeezeFour = await call(DB, "POST", `${ctx.base}/exclusions`, { adminToken: ctx.adminToken, body: { memberA: Priya.id, memberB: Sam.id } });
+	assert.equal(squeezeFour.status, 409);
+	assert.match(squeezeFour.data.error, /at least 3 people they could draw\. Priya and Sam would have too few|at least 3 people they could draw\. Sam and Priya would have too few/);
+	// A pair involving someone not taking part (yet) is fine…
+	assert.equal((await call(DB, "POST", `${ctx.base}/exclusions`, { adminToken: ctx.adminToken, body: { memberA: Priya.id, memberB: Uma.id } })).status, 201);
+	// …and with 5 people, one exclusion each is fine, but a second for Priya is not.
+	await call(DB, "POST", `${ctx.base}/participants`, { browserId: Uma.browserId });
+	const ok = await call(DB, "POST", `${ctx.base}/exclusions`, { adminToken: ctx.adminToken, body: { memberA: Sam.id, memberB: Tom.id } });
+	assert.equal(ok.status, 201, ok.text);
+	const second = await call(DB, "POST", `${ctx.base}/exclusions`, { adminToken: ctx.adminToken, body: { memberA: Priya.id, memberB: Tom.id } });
+	assert.equal(second.status, 409);
+	assert.match(second.data.error, /Priya and Tom would have too few|Tom and Priya would have too few/);
+	assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM santa_exclusions").get().n, 2);
 
-	await call(DB, "POST", `${ctx.base}/exclusions`, { adminToken: ctx.adminToken, body: { memberA: ctx.byName.Priya.id, memberB: ctx.byName.Olivia.id } });
-	const isolated = await call(DB, "POST", `${ctx.base}/draw`, { adminToken: ctx.adminToken });
-	assert.equal(isolated.status, 409);
-	assert.match(isolated.data.error, /Priya is excluded from everyone else/);
+	// The rule is re-checked at draw time, because participants change after exclusions are set.
+	assert.equal((await call(DB, "DELETE", `${ctx.base}/participants/${Olivia.id}`, { browserId: Olivia.browserId })).status, 200);
+	const squeezedAtDraw = await call(DB, "POST", `${ctx.base}/draw`, { adminToken: ctx.adminToken });
+	assert.equal(squeezedAtDraw.status, 409);
+	assert.match(squeezedAtDraw.data.error, /To keep matches secret/);
 	assert.equal(assignmentRows(DB).length, 0);
 	assert.equal(DB.sqlite.prepare("SELECT status FROM santa_settings").get()?.status ?? "open", "open");
 });
@@ -416,25 +428,49 @@ test("reveal requires a draw and membership", async () => {
 	assert.equal((await call(DB, "POST", `${ctx.base}/reveal`, { adminToken: ctx.adminToken })).status, 403, "organiser token without membership");
 });
 
-test("someone leaving the party after the draw flags the draw as broken", async () => {
+test("members in a draw can't be deleted (that would reveal their Santa), but deleting the party still works", async () => {
 	const DB = createTestD1();
 	const ctx = await setup(DB, ["Priya", "Sam", "Tom", "Uma"]);
 	await joinAll(DB, ctx);
 	await call(DB, "POST", `${ctx.base}/draw`, { adminToken: ctx.adminToken });
 	const leaver = ctx.byName.Tom;
-	const santaOfLeaver = DB.sqlite.prepare("SELECT giver_member_id FROM santa_assignments WHERE receiver_member_id = ?").get(leaver.id).giver_member_id;
-	assert.equal((await call(DB, "DELETE", `/api/parties/${ctx.party.id}/members/${leaver.id}`, { browserId: leaver.browserId })).status, 200);
+	const removal = await call(DB, "DELETE", `/api/parties/${ctx.party.id}/members/${leaver.id}`, { adminToken: ctx.adminToken });
+	assert.notEqual(removal.status, 200);
+	assert.ok(DB.sqlite.prepare("SELECT 1 FROM party_members WHERE id = ?").get(leaver.id), "member row still present");
+	assert.equal(assignmentRows(DB).length, 5);
+	const admin = (await call(DB, "GET", ctx.base, { adminToken: ctx.adminToken })).data.state;
+	assert.equal(admin.drawBroken, false);
+	assert.equal(admin.progress.notRevealed.length, 5);
 
+	// After a reset the member can leave normally.
+	await call(DB, "POST", `${ctx.base}/reset`, { adminToken: ctx.adminToken });
+	assert.equal((await call(DB, "DELETE", `/api/parties/${ctx.party.id}/members/${leaver.id}`, { adminToken: ctx.adminToken })).status, 200);
+
+	// Deleting a whole party with a live draw cascades everything (NO ACTION is checked at statement end).
+	assert.equal((await call(DB, "POST", `${ctx.base}/draw`, { adminToken: ctx.adminToken })).status, 200);
+	assert.equal(assignmentRows(DB).length, 4);
+	DB.sqlite.prepare("DELETE FROM parties WHERE id = ?").run(ctx.party.id);
+	for (const table of ["santa_assignments", "santa_participants", "santa_settings", "santa_exclusions", "party_members"]) {
+		assert.equal(DB.sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n, 0, table);
+	}
+});
+
+test("a broken draw shows no per-person progress (it could leak a pair)", async () => {
+	const DB = createTestD1();
+	const ctx = await setup(DB, ["Priya", "Sam", "Tom", "Uma"]);
+	await joinAll(DB, ctx);
+	await call(DB, "POST", `${ctx.base}/draw`, { adminToken: ctx.adminToken });
+	await call(DB, "POST", `${ctx.base}/reveal`, { browserId: ctx.byName.Priya.browserId });
+	// Simulate corruption: one assignment row disappears.
+	DB.sqlite.prepare("DELETE FROM santa_assignments WHERE giver_member_id = ?").run(ctx.byName.Sam.id);
 	const admin = (await call(DB, "GET", ctx.base, { adminToken: ctx.adminToken })).data.state;
 	assert.equal(admin.drawBroken, true);
-	assert.equal(admin.participants.length, 4);
-	const orphan = ctx.people.find((person) => person.id === santaOfLeaver);
-	const orphanState = (await call(DB, "GET", ctx.base, { browserId: orphan.browserId })).data.state;
-	assert.equal(orphanState.myMatch, null);
-	const reveal = await call(DB, "POST", `${ctx.base}/reveal`, { browserId: orphan.browserId });
+	assert.equal(admin.progress.notRevealed, null);
+	assert.equal(admin.progress.revealedCount, 1);
+	const sam = (await call(DB, "GET", ctx.base, { browserId: ctx.byName.Sam.browserId })).data.state;
+	assert.equal(sam.myMatch, null);
+	const reveal = await call(DB, "POST", `${ctx.base}/reveal`, { browserId: ctx.byName.Sam.browserId });
 	assert.equal(reveal.status, 409);
-	assert.match(reveal.data.error, /left the party/);
-
 	await call(DB, "POST", `${ctx.base}/reset`, { adminToken: ctx.adminToken });
 	const redraw = await call(DB, "POST", `${ctx.base}/draw`, { adminToken: ctx.adminToken });
 	assert.equal(redraw.status, 200);
@@ -498,4 +534,67 @@ test("a draw is rejected if someone joins while names are being drawn", async ()
 	const retry = await call(DB, "POST", `${ctx.base}/draw`, { adminToken: ctx.adminToken });
 	assert.equal(retry.status, 200);
 	assert.equal(assignmentRows(DB).length, 5);
+});
+
+test("a draw is rejected if the exclusions change while names are being drawn", async () => {
+	const DB = createTestD1();
+	const ctx = await setup(DB, ["Priya", "Sam", "Tom", "Uma"]);
+	await joinAll(DB, ctx);
+	const originalBatch = DB.batch.bind(DB);
+	DB.batch = async (statements) => {
+		DB.sqlite.prepare("INSERT INTO santa_exclusions (party_id, member_a, member_b, created_at) VALUES (?, ?, ?, 1)")
+			.run(ctx.party.id, ...[ctx.byName.Priya.id, ctx.byName.Sam.id].sort());
+		DB.batch = originalBatch;
+		return originalBatch(statements);
+	};
+	const response = await call(DB, "POST", `${ctx.base}/draw`, { adminToken: ctx.adminToken });
+	assert.equal(response.status, 409);
+	assert.match(response.data.error, /pairs changed/);
+	assert.equal(assignmentRows(DB).length, 0);
+	assert.equal(DB.sqlite.prepare("SELECT status FROM santa_settings").get().status, "open");
+});
+
+test("concurrent draws: exactly one wins and the winner's assignments survive", async () => {
+	const DB = createTestD1();
+	const ctx = await setup(DB, ["Priya", "Sam", "Tom", "Uma"]);
+	await joinAll(DB, ctx);
+	// Force both requests past their "is it open?" check before either batch runs.
+	const originalBatch = DB.batch.bind(DB);
+	let waiting = [];
+	DB.batch = (statements) => new Promise((resolve, reject) => {
+		waiting.push(() => originalBatch(statements).then(resolve, reject));
+		if (waiting.length === 2) {
+			const run = waiting;
+			waiting = [];
+			DB.batch = originalBatch;
+			run[0]().then(() => run[1]());
+		}
+	});
+	const results = await Promise.all([
+		call(DB, "POST", `${ctx.base}/draw`, { adminToken: ctx.adminToken }),
+		call(DB, "POST", `${ctx.base}/draw`, { adminToken: ctx.adminToken }),
+	]);
+	assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+	const settings = DB.sqlite.prepare("SELECT status, draw_count FROM santa_settings").get();
+	assert.equal(settings.status, "drawn");
+	assert.equal(settings.draw_count, 1);
+	assert.equal(assignmentRows(DB).length, 5, "the losing draw neither deleted nor added assignments");
+});
+
+test("everyone can see how many times names were drawn", async () => {
+	const DB = createTestD1();
+	const ctx = await setup(DB);
+	await joinAll(DB, ctx);
+	for (let round = 0; round < 3; round++) {
+		await call(DB, "POST", `${ctx.base}/draw`, { adminToken: ctx.adminToken });
+		if (round < 2) await call(DB, "POST", `${ctx.base}/reset`, { adminToken: ctx.adminToken });
+	}
+	const guest = (await call(DB, "GET", ctx.base, { browserId: ctx.byName.Priya.browserId })).data.state;
+	assert.equal(guest.settings.drawCount, 3);
+	assert.equal(typeof guest.settings.lastDrawnAt, "number");
+	await call(DB, "POST", `${ctx.base}/reset`, { adminToken: ctx.adminToken });
+	const afterReset = (await call(DB, "GET", ctx.base, { browserId: ctx.byName.Priya.browserId })).data.state;
+	assert.equal(afterReset.settings.drawCount, 3);
+	assert.equal(afterReset.settings.lastDrawnAt, guest.settings.lastDrawnAt, "last draw time survives a reset");
+	assert.equal(afterReset.settings.drawnAt, null);
 });

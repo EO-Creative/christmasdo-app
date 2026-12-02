@@ -1,3 +1,4 @@
+import { SANTA_MIN_PARTICIPANTS } from "../../shared/secret-santa.ts";
 import { Link } from "../components/Link";
 import { formatMoney } from "../lib/format";
 import { usePartyContext } from "../party/party-context";
@@ -21,7 +22,7 @@ export function SantaOverviewCard() {
 	else if (drawn) next = { text: me.participating ? "Your match left the party. The organiser can redraw." : "Names are drawn. You’re sitting this one out." };
 	else if (!me.participating) next = { text: "Joining is open.", action: "Count me in", festive: true };
 	else if (!me.wishlist) next = { text: "You’re in. Help your Santa out:", action: "Write a wishlist" };
-	else if (isAdmin && participants.length >= 3) next = { text: "Everyone ready?", action: "Draw names" };
+	else if (isAdmin && participants.length >= SANTA_MIN_PARTICIPANTS) next = { text: "Everyone ready?", action: "Draw names" };
 	else next = { text: "You’re in, wishlist written. Waiting for the draw." };
 
 	return (

@@ -14,6 +14,9 @@
  *
  * PRIVACY: the full assignment list is never returned to anyone, organiser included. A member only
  * receives their own receiver (after POST /reveal); the organiser only sees who has opened theirs.
+ * Exclusions are public to the party and can't squeeze anyone below SANTA_MIN_PARTNERS options, the
+ * draw count is public (no silent redraw-shopping), and members in a draw can't be deleted (FK NO
+ * ACTION) because a vanished row would reveal who their Santa was.
  * Every mutation responds with `{ state }`, the same shape as GET, computed for the caller.
  */
 import { Hono, type Context } from "hono";
@@ -23,8 +26,8 @@ import { getMember, isAdmin, requireAdmin, requireParty } from "../lib/party-aut
 import type { PartyMemberRow, PartyRow } from "../lib/parties.ts";
 import { isValidIsoDate, isValidUuid, optionalText } from "../lib/validation.ts";
 import {
-	SANTA_MAX_EXCLUSIONS, SANTA_MAX_SPEND_LIMIT_PENCE, SANTA_NOTES_MAX, SANTA_WISHLIST_MAX,
-	cryptoRandom, drawSecretSanta, validateAssignments,
+	SANTA_MAX_EXCLUSIONS, SANTA_MAX_SPEND_LIMIT_PENCE, SANTA_MIN_PARTNERS, SANTA_NOTES_MAX, SANTA_WISHLIST_MAX,
+	cryptoRandom, drawSecretSanta, exclusionKey, listNames, underConstrainedParticipants, validateAssignments,
 	type SantaMatchDto, type SantaStateDto, type SantaStatus,
 } from "../../shared/secret-santa.ts";
 
@@ -36,6 +39,8 @@ interface SettingsRow {
 	notes: string | null;
 	status: SantaStatus;
 	drawn_at: number | null;
+	draw_count: number;
+	last_drawn_at: number | null;
 }
 
 interface ParticipantRow {
@@ -43,7 +48,8 @@ interface ParticipantRow {
 	name: string;
 	wishlist: string | null;
 	joined_at: number;
-	assigned: number;
+	/** From this participant's OWN assignment row (as giver) only, so it reveals nothing about pairs. */
+	has_assignment: number;
 	revealed_at: number | null;
 }
 
@@ -53,7 +59,9 @@ interface Viewer {
 	admin: boolean;
 }
 
-const defaultSettings: SettingsRow = { spend_limit_pence: null, exchange_date: null, notes: null, status: "open", drawn_at: null };
+const defaultSettings: SettingsRow = {
+	spend_limit_pence: null, exchange_date: null, notes: null, status: "open", drawn_at: null, draw_count: 0, last_drawn_at: null,
+};
 
 /** Members and the organiser may use Secret Santa; anyone else must join the party first. */
 async function requireViewer(c: Context<AppEnv>): Promise<Viewer> {
@@ -70,7 +78,7 @@ function requireJoinedMember(viewer: Viewer): PartyMemberRow {
 
 async function loadSettings(db: D1Database, partyId: string): Promise<SettingsRow> {
 	const row = await db.prepare(
-		"SELECT spend_limit_pence, exchange_date, notes, status, drawn_at FROM santa_settings WHERE party_id = ?",
+		"SELECT spend_limit_pence, exchange_date, notes, status, drawn_at, draw_count, last_drawn_at FROM santa_settings WHERE party_id = ?",
 	).bind(partyId).first<SettingsRow>();
 	return row ?? defaultSettings;
 }
@@ -101,26 +109,31 @@ async function loadPartyMember(db: D1Database, partyId: string, memberId: string
 /** Builds the caller-specific state. Never includes anyone else's match. */
 async function buildState(db: D1Database, viewer: Viewer): Promise<SantaStateDto> {
 	const partyId = viewer.party.id;
-	const [settings, participantResult, exclusionResult] = await Promise.all([
+	const [settings, participantResult, exclusionResult, coverage] = await Promise.all([
 		loadSettings(db, partyId),
 		db.prepare(`
 			SELECT p.member_id, m.name, p.wishlist, p.joined_at,
-				(a.giver_member_id IS NOT NULL AND r.member_id IS NOT NULL) AS assigned, a.revealed_at
+				(a.giver_member_id IS NOT NULL) AS has_assignment, a.revealed_at
 			FROM santa_participants p
 			JOIN party_members m ON m.id = p.member_id AND m.party_id = p.party_id
 			LEFT JOIN santa_assignments a ON a.party_id = p.party_id AND a.giver_member_id = p.member_id
-			LEFT JOIN santa_participants r ON r.party_id = a.party_id AND r.member_id = a.receiver_member_id
 			WHERE p.party_id = ?
 			ORDER BY p.joined_at ASC, m.name ASC
 		`).bind(partyId).all<ParticipantRow>(),
-		viewer.admin
-			? db.prepare("SELECT member_a, member_b FROM santa_exclusions WHERE party_id = ? ORDER BY created_at ASC LIMIT ?")
-				.bind(partyId, SANTA_MAX_EXCLUSIONS).all<{ member_a: string; member_b: string }>()
-			: Promise.resolve(undefined),
+		db.prepare("SELECT member_a, member_b FROM santa_exclusions WHERE party_id = ? ORDER BY created_at ASC LIMIT ?")
+			.bind(partyId, SANTA_MAX_EXCLUSIONS).all<{ member_a: string; member_b: string }>(),
+		// Aggregate-only integrity check: does the draw still cover exactly the current participants?
+		db.prepare(`
+			SELECT COUNT(*) AS total,
+				SUM(EXISTS (SELECT 1 FROM santa_participants g WHERE g.party_id = a.party_id AND g.member_id = a.giver_member_id)
+					AND EXISTS (SELECT 1 FROM santa_participants r WHERE r.party_id = a.party_id AND r.member_id = a.receiver_member_id)) AS valid
+			FROM santa_assignments a WHERE a.party_id = ?
+		`).bind(partyId).first<{ total: number; valid: number | null }>(),
 	]);
 	const participants = participantResult.results;
 	const drawn = settings.status === "drawn";
 	const mine = viewer.member ? participants.find((row) => row.member_id === viewer.member!.id) : undefined;
+	const drawBroken = drawn && !(coverage && coverage.total === participants.length && (coverage.valid ?? 0) === participants.length);
 
 	let myMatch: SantaMatchDto | null = null;
 	if (drawn && mine) {
@@ -144,7 +157,6 @@ async function buildState(db: D1Database, viewer: Viewer): Promise<SantaStateDto
 		}
 	}
 
-	const assignedCount = participants.filter((row) => row.assigned).length;
 	return {
 		settings: {
 			spendLimitPence: settings.spend_limit_pence,
@@ -152,23 +164,26 @@ async function buildState(db: D1Database, viewer: Viewer): Promise<SantaStateDto
 			notes: settings.notes,
 			status: settings.status,
 			drawnAt: settings.drawn_at,
+			drawCount: settings.draw_count,
+			lastDrawnAt: settings.last_drawn_at,
 		},
 		participants: participants.map((row) => ({
 			memberId: row.member_id, name: row.name, hasWishlist: row.wishlist !== null, joinedAt: row.joined_at,
 		})),
 		me: { participating: Boolean(mine), wishlist: mine?.wishlist ?? null },
 		myMatch,
-		drawBroken: drawn && assignedCount !== participants.length,
-		exclusions: exclusionResult
-			? exclusionResult.results.map((row) => ({ memberA: row.member_a, memberB: row.member_b }))
-			: null,
+		drawBroken,
+		exclusions: exclusionResult.results.map((row) => ({ memberA: row.member_a, memberB: row.member_b })),
 		progress: viewer.admin && drawn
 			? {
-				revealedCount: participants.filter((row) => row.assigned && row.revealed_at !== null).length,
+				// Each person's status comes only from their own row; if the draw is broken, no names at all.
+				revealedCount: participants.filter((row) => row.has_assignment && row.revealed_at !== null).length,
 				total: participants.length,
-				notRevealed: participants
-					.filter((row) => !row.assigned || row.revealed_at === null)
-					.map((row) => ({ memberId: row.member_id, name: row.name })),
+				notRevealed: drawBroken
+					? null
+					: participants
+						.filter((row) => row.revealed_at === null)
+						.map((row) => ({ memberId: row.member_id, name: row.name })),
 			}
 			: null,
 	};
@@ -284,14 +299,39 @@ function parseExclusionPair(first: unknown, second: unknown): [string, string] {
 	return memberA < memberB ? [memberA, memberB] : [memberB, memberA];
 }
 
+async function loadDrawInputs(db: D1Database, partyId: string) {
+	const [{ results: participants }, { results: exclusionRows }] = await Promise.all([
+		db.prepare(`
+			SELECT p.member_id, m.name FROM santa_participants p
+			JOIN party_members m ON m.id = p.member_id AND m.party_id = p.party_id
+			WHERE p.party_id = ? ORDER BY p.joined_at ASC
+		`).bind(partyId).all<{ member_id: string; name: string }>(),
+		db.prepare("SELECT member_a, member_b FROM santa_exclusions WHERE party_id = ?")
+			.bind(partyId).all<{ member_a: string; member_b: string }>(),
+	]);
+	const exclusions = exclusionRows.map((row): [string, string] => [row.member_a, row.member_b]);
+	return { participants, exclusions };
+}
+
 santaRoutes.post("/exclusions", async (c) => {
 	const db = requireDb(c);
 	const party = await requireAdmin(c, c.req.param("partyId")!);
 	const body = await readJsonObject(c, { maxBytes: 2048 });
 	rejectUnknownKeys(body, ["memberA", "memberB"]);
 	const [memberA, memberB] = parseExclusionPair(body.memberA, body.memberB);
-	await Promise.all([loadPartyMember(db, party.id, memberA), loadPartyMember(db, party.id, memberB)]);
+	const [first, second] = await Promise.all([loadPartyMember(db, party.id, memberA), loadPartyMember(db, party.id, memberB)]);
 	assertOpen(await loadSettings(db, party.id), "Names have already been drawn. Reset the draw to change who can’t be paired.");
+
+	// Privacy: nobody may end up with fewer than SANTA_MIN_PARTNERS possible matches, or the
+	// organiser could narrow down (or force) who draws whom. Re-checked at draw time too.
+	const { participants, exclusions } = await loadDrawInputs(db, party.id);
+	const squeezed = underConstrainedParticipants(participants.map((row) => row.member_id), [...exclusions, [memberA, memberB]])
+		.filter((id) => id === memberA || id === memberB);
+	if (squeezed.length > 0) {
+		const names = squeezed.map((id) => (id === first.id ? first.name : second.name));
+		throw apiError(409, `To keep matches secret, everyone needs at least ${SANTA_MIN_PARTNERS} people they could draw. `
+			+ `${listNames(names)} would have too few. Add more people first, or skip this pair.`);
+	}
 
 	const inserted = await db.prepare(`
 		INSERT INTO santa_exclusions (party_id, member_a, member_b, created_at)
@@ -324,17 +364,8 @@ santaRoutes.post("/draw", async (c) => {
 	const party = await requireAdmin(c, c.req.param("partyId")!);
 	assertOpen(await loadSettings(db, party.id), "Names have already been drawn. Reset the draw first if you want to redraw.");
 
-	const [{ results: participants }, { results: exclusionRows }] = await Promise.all([
-		db.prepare(`
-			SELECT p.member_id, m.name FROM santa_participants p
-			JOIN party_members m ON m.id = p.member_id AND m.party_id = p.party_id
-			WHERE p.party_id = ? ORDER BY p.joined_at ASC
-		`).bind(party.id).all<{ member_id: string; name: string }>(),
-		db.prepare("SELECT member_a, member_b FROM santa_exclusions WHERE party_id = ?")
-			.bind(party.id).all<{ member_a: string; member_b: string }>(),
-	]);
+	const { participants, exclusions } = await loadDrawInputs(db, party.id);
 	const ids = participants.map((row) => row.member_id);
-	const exclusions = exclusionRows.map((row): [string, string] => [row.member_a, row.member_b]);
 	const result = drawSecretSanta({
 		participants: ids,
 		exclusions,
@@ -345,30 +376,41 @@ santaRoutes.post("/draw", async (c) => {
 	if (validateAssignments(ids, exclusions, result.assignments)) throw apiError(500, "The draw went wrong. Please try again.");
 
 	const now = Date.now();
+	const token = crypto.randomUUID();
 	const pairs = JSON.stringify(result.assignments.map((pair) => [pair.giver, pair.receiver]));
-	const drawnGuard = "EXISTS (SELECT 1 FROM santa_settings WHERE party_id = ? AND status = 'drawn' AND drawn_at = ?)";
+	const exclusionKeys = JSON.stringify(exclusions.map(([a, b]) => exclusionKey(a, b)));
+	// Only statements guarded by THIS draw's token touch assignments, so a losing concurrent draw
+	// (whose status flip matched nothing) can never delete or add rows.
+	const ourDraw = "EXISTS (SELECT 1 FROM santa_settings WHERE party_id = ? AND status = 'drawn' AND draw_token = ?)";
 	let outcome: D1Result[];
 	try {
 		outcome = await db.batch([
 			db.prepare(`INSERT INTO santa_settings (party_id, status, drawn_at, updated_at) VALUES (?, 'open', NULL, ?)
 				ON CONFLICT (party_id) DO NOTHING`).bind(party.id, now),
-			db.prepare("DELETE FROM santa_assignments WHERE party_id = ?").bind(party.id),
-			// Only flip to drawn if the participant set is exactly the one we drew (nobody joined/left meanwhile).
-			db.prepare(`UPDATE santa_settings SET status = 'drawn', drawn_at = ?, updated_at = ?
+			// Flip to drawn only if still open and the participants and exclusions are exactly what we drew with.
+			db.prepare(`UPDATE santa_settings SET status = 'drawn', drawn_at = ?, draw_token = ?, draw_count = draw_count + 1,
+					last_drawn_at = ?, updated_at = ?
 				WHERE party_id = ? AND status = 'open'
 					AND (SELECT COUNT(*) FROM santa_participants WHERE party_id = ?) = ?
 					AND NOT EXISTS (SELECT 1 FROM santa_participants WHERE party_id = ?
-						AND member_id NOT IN (SELECT value FROM json_each(?)))`)
-				.bind(now, now, party.id, party.id, ids.length, party.id, JSON.stringify(ids)),
+						AND member_id NOT IN (SELECT value FROM json_each(?)))
+					AND (SELECT COUNT(*) FROM santa_exclusions WHERE party_id = ?) = ?
+					AND NOT EXISTS (SELECT 1 FROM santa_exclusions WHERE party_id = ?
+						AND member_a || '|' || member_b NOT IN (SELECT value FROM json_each(?)))`)
+				.bind(now, token, now, now, party.id, party.id, ids.length, party.id, JSON.stringify(ids),
+					party.id, exclusions.length, party.id, exclusionKeys),
+			db.prepare(`DELETE FROM santa_assignments WHERE party_id = ? AND ${ourDraw}`).bind(party.id, party.id, token),
 			db.prepare(`INSERT INTO santa_assignments (party_id, giver_member_id, receiver_member_id, revealed_at, created_at)
 				SELECT ?, json_extract(value, '$[0]'), json_extract(value, '$[1]'), NULL, ? FROM json_each(?)
-				WHERE ${drawnGuard}`).bind(party.id, now, pairs, party.id, now),
+				WHERE ${ourDraw}`).bind(party.id, now, pairs, party.id, token),
 		]);
 	} catch {
 		throw apiError(409, "Something changed while drawing names. Please try again.");
 	}
-	if (outcome[2].meta.changes !== 1) {
-		throw apiError(409, "Someone joined or left while the names were being drawn. Please try again.");
+	if (outcome[1].meta.changes !== 1) {
+		const settings = await loadSettings(db, party.id);
+		assertOpen(settings, "Names have just been drawn by someone else on the organiser link.");
+		throw apiError(409, "Someone joined or left, or the pairs changed, while the names were being drawn. Please try again.");
 	}
 	return respondWithState(c, { party, member: await getMember(c, party.id), admin: true });
 });
@@ -378,7 +420,8 @@ santaRoutes.post("/reset", async (c) => {
 	const party = await requireAdmin(c, c.req.param("partyId")!);
 	await db.batch([
 		db.prepare("DELETE FROM santa_assignments WHERE party_id = ?").bind(party.id),
-		db.prepare("UPDATE santa_settings SET status = 'open', drawn_at = NULL, updated_at = ? WHERE party_id = ?").bind(Date.now(), party.id),
+		db.prepare("UPDATE santa_settings SET status = 'open', drawn_at = NULL, draw_token = NULL, updated_at = ? WHERE party_id = ?")
+			.bind(Date.now(), party.id),
 	]);
 	return respondWithState(c, { party, member: await getMember(c, party.id), admin: true });
 });
