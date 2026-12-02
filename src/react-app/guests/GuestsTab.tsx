@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { DIETARY_TAGS, dietaryLabels, type RsvpStatus } from "../../shared/guests.ts";
+import { DIETARY_TAGS, dietaryLabels, rsvpLabels, summariseGuests, type RsvpStatus } from "../../shared/guests.ts";
 import { errorMessage } from "../lib/api";
 import { initials } from "../lib/format";
 import { getAdminToken } from "../lib/storage";
@@ -14,12 +14,18 @@ const rsvpChoices: { status: Exclude<RsvpStatus, "pending">; label: string }[] =
 	{ status: "no", label: "Can’t make it" },
 ];
 
-const groups: { status: RsvpStatus; title: string; empty: string }[] = [
-	{ status: "yes", title: "Coming", empty: "No confirmed guests yet. Be the first!" },
-	{ status: "maybe", title: "Maybe", empty: "Nobody on the fence." },
-	{ status: "pending", title: "Waiting to hear", empty: "Everyone has replied. Nice work!" },
-	{ status: "no", title: "Can’t make it", empty: "No apologies so far." },
+const groups: { status: RsvpStatus; empty: string }[] = [
+	{ status: "yes", empty: "No confirmed guests yet. Be the first!" },
+	{ status: "maybe", empty: "Nobody on the fence." },
+	{ status: "pending", empty: "Everyone has replied. Nice work!" },
+	{ status: "no", empty: "No apologies so far." },
 ];
+
+/** The list with my RSVP changed and the summary recomputed (for optimistic updates). */
+function withMyRsvp(data: GuestListResponse, rsvp: RsvpStatus): GuestListResponse {
+	const guests = data.guests.map((guest) => guest.isMe ? { ...guest, rsvp } : guest);
+	return { ...data, guests, summary: summariseGuests(guests) };
+}
 
 /** Guests & RSVP tab: your RSVP, headcount, the guest list by status and organiser tools. */
 export function GuestsTab() {
@@ -64,14 +70,14 @@ function RsvpCard({ me, reload, setData }: { me: Guest } & ListProps) {
 		const previous = me.rsvp;
 		setError("");
 		setSaving(rsvp);
-		// Optimistic: move me to the new group straight away.
-		setData((data) => ({ ...data, guests: data.guests.map((guest) => guest.isMe ? { ...guest, rsvp } : guest) }));
+		// Optimistic: move me to the new group (and update the counts) straight away.
+		setData((data) => withMyRsvp(data, rsvp));
 		try {
 			await api(`${guestsPath(partyId)}/me`, { method: "PUT", json: { rsvp } });
 			setStatus(rsvp === "yes" ? "Brilliant, you’re on the list! 🎄" : rsvp === "maybe" ? "Noted. Let us know when you can." : "Sorry you can’t make it. Thanks for letting us know.");
 			await reload();
 		} catch (caught) {
-			setData((data) => ({ ...data, guests: data.guests.map((guest) => guest.isMe ? { ...guest, rsvp: previous } : guest) }));
+			setData((data) => withMyRsvp(data, previous));
 			setError(errorMessage(caught, "Could not save your RSVP. Please try again."));
 		} finally {
 			setSaving(undefined);
@@ -86,12 +92,13 @@ function RsvpCard({ me, reload, setData }: { me: Guest } & ListProps) {
 	};
 
 	const showDetails = me.rsvp === "yes" || me.rsvp === "maybe";
-	const hasDetails = me.plusOnes > 0 || me.dietary.length > 0 || Boolean(me.dietaryNotes) || Boolean(me.accessibilityNotes);
+	const hasDetails = me.plusOnes > 0 || me.dietary.length > 0 || Boolean(me.dietaryNotes) || Boolean(me.accessibilityNotes)
+		|| Boolean(me.organiserNoted?.length);
 
 	return (
 		<section className="card guests-rsvp" aria-labelledby={headingId}>
 			<p className="eyebrow">Your RSVP</p>
-			<h2 id={headingId}>{me.rsvp === "pending" ? `Can you make ${party.name}?` : `${rsvpIcons[me.rsvp]} You said: ${rsvpLabelFor(me.rsvp)}`}</h2>
+			<h2 id={headingId}>{me.rsvp === "pending" ? `Can you make ${party.name}?` : `${rsvpIcons[me.rsvp]} Your answer: ${rsvpLabels[me.rsvp]}`}</h2>
 			<div className="guests-rsvp-buttons" role="group" aria-label="Your RSVP">
 				{rsvpChoices.map((choice) => (
 					<button key={choice.status} type="button" aria-pressed={me.rsvp === choice.status} disabled={saving !== undefined}
@@ -120,10 +127,6 @@ function RsvpCard({ me, reload, setData }: { me: Guest } & ListProps) {
 	);
 }
 
-function rsvpLabelFor(status: RsvpStatus): string {
-	return status === "yes" ? "I’m coming" : status === "maybe" ? "Maybe" : status === "no" ? "Can’t make it" : "Not replied";
-}
-
 function HeadcountCard({ data }: { data: GuestListResponse }) {
 	const { summary } = data;
 	const tags = DIETARY_TAGS.filter((tag) => summary.dietary[tag]);
@@ -133,12 +136,12 @@ function HeadcountCard({ data }: { data: GuestListResponse }) {
 			<div className="guests-tiles">
 				<div className="guests-tile guests-tile-yes">
 					<span className="stat-value">{summary.headcount}</span>
-					<span className="stat-label">Coming</span>
+					<span className="stat-label">{rsvpLabels.yes}</span>
 					{summary.plusOnes > 0 && <span className="guests-tile-note">incl. {summary.plusOnes} plus-{summary.plusOnes === 1 ? "one" : "ones"}</span>}
 				</div>
 				<div className="guests-tile">
 					<span className="stat-value">{summary.counts.maybe}</span>
-					<span className="stat-label">Maybe</span>
+					<span className="stat-label">{rsvpLabels.maybe}</span>
 				</div>
 				<div className="guests-tile">
 					<span className="stat-value">{summary.counts.pending}</span>
@@ -146,7 +149,7 @@ function HeadcountCard({ data }: { data: GuestListResponse }) {
 				</div>
 				<div className="guests-tile">
 					<span className="stat-value">{summary.counts.no}</span>
-					<span className="stat-label">Can’t come</span>
+					<span className="stat-label">{rsvpLabels.no}</span>
 				</div>
 			</div>
 			{tags.length > 0 && (
@@ -159,6 +162,17 @@ function HeadcountCard({ data }: { data: GuestListResponse }) {
 			)}
 		</section>
 	);
+}
+
+/** Reads the `{ error }` text from a failed response, if any. */
+async function responseError(response: Response, fallback: string): Promise<string> {
+	try {
+		const body: unknown = await response.json();
+		if (body && typeof body === "object" && "error" in body && typeof body.error === "string" && body.error) return body.error;
+	} catch {
+		// Not JSON: use the fallback.
+	}
+	return fallback;
 }
 
 function OrganiserTools({ data, reload }: { data: GuestListResponse; reload: () => Promise<void> }) {
@@ -193,7 +207,7 @@ function OrganiserTools({ data, reload }: { data: GuestListResponse; reload: () 
 			const token = getAdminToken(partyId);
 			if (token) headers.set("X-Party-Admin", token);
 			const response = await fetch(`${guestsPath(partyId)}/export.csv`, { headers });
-			if (!response.ok) throw new Error("Could not download the guest list.");
+			if (!response.ok) throw new Error(await responseError(response, "Could not download the guest list."));
 			const filename = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") ?? "")?.[1] ?? "guest-list.csv";
 			const url = URL.createObjectURL(await response.blob());
 			const link = document.createElement("a");
@@ -221,7 +235,7 @@ function OrganiserTools({ data, reload }: { data: GuestListResponse; reload: () 
 			<div className="guests-organiser-grid">
 				<details className="guests-panel">
 					<summary>Add a guest</summary>
-					<p className="card-lead">For people who won’t use the app. If they open the invite link later, they can pick their name from the list.</p>
+					<p className="card-lead">For people who won’t use the app. If they open the invite link later, they can pick their name from the list. Notes you write stay private to you.</p>
 					<GuestForm includeName includeRsvp resetOnSuccess submitLabel="Add to the list" busyLabel="Adding…" onSubmit={addGuest} />
 				</details>
 				<div className="guests-panel">
@@ -259,6 +273,18 @@ function GuestGroups({ data, reload }: { data: GuestListResponse; reload: () => 
 		setStatus(`Saved ${update.name ?? guest.name}.`);
 	};
 
+	const unlink = async (guest: Guest) => {
+		if (!window.confirm(`Unlink ${guest.name}’s device? Their RSVP stays, and the name can be picked again from the invite link.`)) return;
+		try {
+			await api(`${guestsPath(partyId)}/${guest.id}/unlink`, { method: "POST" });
+			await Promise.all([reload(), refresh()]);
+			setEditingId("");
+			setStatus(`${guest.name}’s device was unlinked.`);
+		} catch (caught) {
+			setStatus(errorMessage(caught, "Could not unlink that device."));
+		}
+	};
+
 	return (
 		<section className="guests-groups" aria-labelledby="guests-list-heading">
 			<h2 id="guests-list-heading" className="section-title">Guest list <span className="pill">{data.summary.total}</span></h2>
@@ -269,7 +295,7 @@ function GuestGroups({ data, reload }: { data: GuestListResponse; reload: () => 
 					return (
 						<section key={group.status} className={`card guests-group guests-group-${group.status}`} aria-labelledby={`guests-group-${group.status}`}>
 							<div className="card-header">
-								<h3 id={`guests-group-${group.status}`}><span aria-hidden="true">{rsvpIcons[group.status]}</span> {group.title}</h3>
+								<h3 id={`guests-group-${group.status}`}><span aria-hidden="true">{rsvpIcons[group.status]}</span> {rsvpLabels[group.status]}</h3>
 								<span className="pill">{guests.length}</span>
 							</div>
 							{guests.length === 0 ? <p className="glance-muted">{group.empty}</p> : (
@@ -294,6 +320,12 @@ function GuestGroups({ data, reload }: { data: GuestListResponse; reload: () => 
 												<div className="guests-item-edit">
 													<GuestForm initial={guest} includeName includeRsvp submitLabel="Save" busyLabel="Saving…"
 														onSubmit={(update) => save(guest, update)} onCancel={() => setEditingId("")} />
+													{guest.onApp && !guest.isMe && (
+														<div className="guests-unlink">
+															<p className="field-hint">Wrong person picked this name? Unlinking their device keeps the RSVP and makes the name claimable again.</p>
+															<button type="button" className="btn btn-danger btn-sm" onClick={() => void unlink(guest)}>Unlink device</button>
+														</div>
+													)}
 												</div>
 											)}
 										</li>
@@ -311,7 +343,8 @@ function GuestGroups({ data, reload }: { data: GuestListResponse; reload: () => 
 /** Plus-ones, dietary tags and (when visible) private notes for one guest. */
 function GuestFacts({ guest, showNotes }: { guest: Guest; showNotes: boolean }) {
 	const notes = showNotes ? [guest.dietaryNotes, guest.accessibilityNotes].filter(Boolean) : [];
-	if (guest.plusOnes === 0 && guest.dietary.length === 0 && notes.length === 0) return null;
+	const organiserNoted = Boolean(guest.organiserNoted?.length);
+	if (guest.plusOnes === 0 && guest.dietary.length === 0 && notes.length === 0 && !organiserNoted) return null;
 	return (
 		<div className="guests-facts">
 			{(guest.plusOnes > 0 || guest.dietary.length > 0) && (
@@ -322,6 +355,7 @@ function GuestFacts({ guest, showNotes }: { guest: Guest; showNotes: boolean }) 
 			)}
 			{showNotes && guest.dietaryNotes && <p className="guests-note"><span aria-hidden="true">🍽️</span> <span className="visually-hidden">Food notes: </span>{guest.dietaryNotes}</p>}
 			{showNotes && guest.accessibilityNotes && <p className="guests-note"><span aria-hidden="true">♿</span> <span className="visually-hidden">Accessibility: </span>{guest.accessibilityNotes}</p>}
+			{organiserNoted && <p className="guests-note"><span aria-hidden="true">📝</span> The organiser has noted some details for you.</p>}
 		</div>
 	);
 }

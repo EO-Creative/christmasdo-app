@@ -350,6 +350,19 @@ details.guests-panel {
 	background: var(--color-surface-muted);
 }
 
+.guests-unlink {
+	display: grid;
+	justify-items: start;
+	gap: var(--space-2);
+	margin-top: var(--space-3);
+	padding-top: var(--space-3);
+	border-top: 1px solid var(--color-border);
+}
+
+.guests-unlink .field-hint {
+	margin: 0;
+}
+
 .guests-facts {
 	display: grid;
 	gap: var(--space-1);

@@ -13,9 +13,14 @@ export interface Guest {
 	rsvpUpdatedAt: number | null;
 	onApp: boolean;
 	isMe: boolean;
+	addedByOrganiser: boolean;
 	dietaryNotes?: string | null;
 	accessibilityNotes?: string | null;
+	/** Own view only: notes the organiser recorded, which are hidden from the guest. */
+	organiserNoted?: GuestNoteKind[];
 }
+
+export type GuestNoteKind = "dietary" | "accessibility";
 
 export interface GuestListResponse {
 	guests: Guest[];

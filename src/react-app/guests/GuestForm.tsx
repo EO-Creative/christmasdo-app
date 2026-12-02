@@ -7,7 +7,7 @@ import type { Guest, GuestUpdate } from "./guests-api";
 
 interface GuestFormProps {
 	/** Starting values; omit for a brand-new guest. */
-	initial?: Pick<Guest, "name" | "rsvp" | "plusOnes" | "dietary" | "dietaryNotes" | "accessibilityNotes">;
+	initial?: Pick<Guest, "name" | "rsvp" | "plusOnes" | "dietary" | "dietaryNotes" | "accessibilityNotes" | "organiserNoted">;
 	/** Organiser forms edit the name and RSVP too; the member's own form leaves RSVP to the big buttons. */
 	includeName?: boolean;
 	includeRsvp?: boolean;
@@ -30,6 +30,7 @@ export function GuestForm({ initial, includeName = false, includeRsvp = false, s
 	const [accessibilityNotes, setAccessibilityNotes] = useState(initial?.accessibilityNotes ?? "");
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
+	const lockedNotes = initial?.organiserNoted ?? [];
 
 	const toggleTag = (tag: DietaryTag) => {
 		setDietary((current) => current.includes(tag) ? current.filter((item) => item !== tag) : [...current, tag]);
@@ -40,13 +41,17 @@ export function GuestForm({ initial, includeName = false, includeRsvp = false, s
 		setError("");
 		setBusy(true);
 		try {
+			// A note field the organiser filled in (hidden from the guest) is only sent if the guest
+			// writes something, so saving the form never wipes the organiser's note.
+			const dietaryText = dietaryNotes.trim() || null;
+			const accessibilityText = accessibilityNotes.trim() || null;
 			await onSubmit({
 				...(includeName ? { name: name.trim() } : {}),
 				...(includeRsvp ? { rsvp } : {}),
 				plusOnes,
 				dietary,
-				dietaryNotes: dietaryNotes.trim() || null,
-				accessibilityNotes: accessibilityNotes.trim() || null,
+				...(dietaryText || !lockedNotes.includes("dietary") ? { dietaryNotes: dietaryText } : {}),
+				...(accessibilityText || !lockedNotes.includes("accessibility") ? { accessibilityNotes: accessibilityText } : {}),
 			});
 			if (resetOnSuccess) {
 				setName("");
@@ -118,7 +123,10 @@ export function GuestForm({ initial, includeName = false, includeRsvp = false, s
 						maxLength={MAX_GUEST_NOTE_LENGTH} placeholder="e.g. Step-free access" aria-describedby={`${id}-private`} />
 				</div>
 			</div>
-			<p className="field-hint guests-private-hint" id={`${id}-private`}><span aria-hidden="true">🔒</span> Notes are only shared with the organiser.</p>
+			<p className="field-hint guests-private-hint" id={`${id}-private`}>
+				<span aria-hidden="true">🔒</span> Notes are only shared with the organiser.
+				{lockedNotes.length > 0 && " The organiser has noted some details for you already; anything you write here replaces their note."}
+			</p>
 
 			<div className="cluster">
 				<button type="submit" className="btn btn-primary" disabled={busy || (includeName && !name.trim())}>{busy ? busyLabel : submitLabel}</button>

@@ -224,7 +224,9 @@ test("unclaimed guests are listed publicly by name only and can be claimed once"
 	const mine = await call(DB, "GET", base, { browserId: strangerBrowser });
 	const me = mine.data.guests.find((guest) => guest.isMe);
 	assert.equal(me.rsvp, "yes");
-	assert.equal(me.dietaryNotes, "Secret");
+	assert.equal(me.dietaryNotes, null, "organiser-written notes are not revealed to whoever claims the row");
+	assert.deepEqual(me.organiserNoted, ["dietary"]);
+	assert.ok(!mine.text.includes("Secret"));
 	assert.equal(me.onApp, true);
 
 	// Nobody else can claim it again, and it leaves the unclaimed list.
@@ -259,4 +261,81 @@ test("the organiser exports a safe CSV", async () => {
 
 	assert.equal((await call(DB, "GET", `${base}/export.csv`, { browserId: guestBrowser })).status, 403);
 	assert.equal((await call(DB, "GET", `${base}/export.csv`)).status, 403);
+});
+
+test("claiming an organiser-added guest never leaks the organiser's notes (attack reproduction)", async () => {
+	const { DB, base, adminToken } = await setup();
+	const nan = (await call(DB, "POST", base, {
+		adminToken, body: { name: "Nan", dietaryNotes: "Coeliac, carries an EpiPen", accessibilityNotes: "Uses a wheelchair" },
+	})).data.guest;
+	// An outsider with only the invite link lists unclaimed names and claims Nan.
+	const unclaimed = await call(DB, "GET", `${base}/unclaimed`);
+	assert.ok(!unclaimed.text.includes("EpiPen"));
+	assert.equal((await call(DB, "POST", `${base}/${nan.id}/claim`, { browserId: strangerBrowser })).status, 200);
+	const asClaimer = await call(DB, "GET", base, { browserId: strangerBrowser });
+	assert.ok(!asClaimer.text.includes("EpiPen") && !asClaimer.text.includes("wheelchair"), asClaimer.text);
+	const me = asClaimer.data.guests.find((guest) => guest.isMe);
+	assert.deepEqual(me.organiserNoted, ["dietary", "accessibility"]);
+	assert.equal(me.addedByOrganiser, true);
+	// PUT /me responses don't leak them either.
+	const rsvp = await call(DB, "PUT", `${base}/me`, { browserId: strangerBrowser, body: { rsvp: "yes" } });
+	assert.ok(!rsvp.text.includes("EpiPen") && !rsvp.text.includes("wheelchair"));
+	// The organiser still sees them.
+	const asAdmin = await call(DB, "GET", base, { adminToken });
+	assert.equal(asAdmin.data.guests.find((guest) => guest.id === nan.id).dietaryNotes, "Coeliac, carries an EpiPen");
+
+	// A note the guest writes themselves is theirs to see; the other organiser note stays hidden.
+	const own = await call(DB, "PUT", `${base}/me`, { browserId: strangerBrowser, body: { dietaryNotes: "No shellfish" } });
+	assert.equal(own.data.guest.dietaryNotes, "No shellfish");
+	assert.equal(own.data.guest.accessibilityNotes, null);
+	assert.deepEqual(own.data.guest.organiserNoted, ["accessibility"]);
+});
+
+test("organiser edits flag notes only when they change, so a guest's own notes stay visible to them", async () => {
+	const { DB, base, adminToken, gusId } = await setup();
+	await call(DB, "PUT", `${base}/me`, { browserId: guestBrowser, body: { dietaryNotes: "Vegan-ish", accessibilityNotes: "Hearing aid" } });
+	// The organiser's edit form re-sends the same dietary note and changes the accessibility one.
+	await call(DB, "PUT", `${base}/${gusId}`, { adminToken, body: { rsvp: "maybe", dietaryNotes: "Vegan-ish", accessibilityNotes: "Needs a seat" } });
+	const me = (await call(DB, "GET", base, { browserId: guestBrowser })).data.guests.find((guest) => guest.isMe);
+	assert.equal(me.dietaryNotes, "Vegan-ish");
+	assert.equal(me.accessibilityNotes, null);
+	assert.deepEqual(me.organiserNoted, ["accessibility"]);
+});
+
+test("rsvpUpdatedAt changes only when the RSVP actually changes", async () => {
+	const { DB, base, gusId } = await setup();
+	await call(DB, "PUT", `${base}/me`, { browserId: guestBrowser, body: { rsvp: "yes" } });
+	DB.sqlite.prepare("UPDATE party_members SET rsvp_updated_at = 1 WHERE id = ?").run(gusId);
+	const same = await call(DB, "PUT", `${base}/me`, { browserId: guestBrowser, body: { rsvp: "yes", plusOnes: 1 } });
+	assert.equal(same.data.guest.rsvpUpdatedAt, 1);
+	const changed = await call(DB, "PUT", `${base}/me`, { browserId: guestBrowser, body: { rsvp: "no" } });
+	assert.ok(changed.data.guest.rsvpUpdatedAt > 1);
+});
+
+test("the organiser can unlink a device; leaving an organiser-added row unlinks instead of deleting", async () => {
+	const { DB, base, adminToken, partyId, gusId } = await setup();
+	const nan = (await call(DB, "POST", base, { adminToken, body: { name: "Nan", rsvp: "yes" } })).data.guest;
+	await call(DB, "POST", `${base}/${nan.id}/claim`, { browserId: strangerBrowser });
+
+	assert.equal((await call(DB, "POST", `${base}/${nan.id}/unlink`, { browserId: guestBrowser })).status, 403);
+	assert.equal((await call(DB, "POST", `${base}/${missingMember}/unlink`, { adminToken })).status, 404);
+	assert.equal((await call(DB, "POST", `${base}/not-a-uuid/unlink`, { adminToken })).status, 400);
+	const unlinked = await call(DB, "POST", `${base}/${nan.id}/unlink`, { adminToken });
+	assert.equal(unlinked.status, 200);
+	assert.equal(unlinked.data.guest.onApp, false);
+	assert.equal((await call(DB, "GET", base, { browserId: strangerBrowser })).status, 403, "the device is no longer a member");
+	assert.deepEqual((await call(DB, "GET", `${base}/unclaimed`)).data.guests.map((guest) => guest.name), ["Nan"]);
+
+	// Claim again, then "Leave": the organiser's row (and RSVP) survive; only the device is detached.
+	await call(DB, "POST", `${base}/${nan.id}/claim`, { browserId: otherBrowser });
+	const left = await call(DB, "DELETE", `/api/parties/${partyId}/members/${nan.id}`, { browserId: otherBrowser });
+	assert.equal(left.status, 200);
+	const row = DB.sqlite.prepare("SELECT browser_id, rsvp FROM party_members WHERE id = ?").get(nan.id);
+	assert.deepEqual({ ...row }, { browser_id: null, rsvp: "yes" });
+
+	// Members who joined themselves are still deleted when they leave; the organiser can delete anyone.
+	assert.equal((await call(DB, "DELETE", `/api/parties/${partyId}/members/${gusId}`, { browserId: guestBrowser })).status, 200);
+	assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM party_members WHERE id = ?").get(gusId).n, 0);
+	assert.equal((await call(DB, "DELETE", `/api/parties/${partyId}/members/${nan.id}`, { adminToken })).status, 200);
+	assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM party_members WHERE id = ?").get(nan.id).n, 0);
 });

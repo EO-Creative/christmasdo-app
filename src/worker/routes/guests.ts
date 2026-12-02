@@ -7,10 +7,12 @@
  *   PUT  /:memberId           organiser: edit any guest's name / RSVP details
  *   GET  /unclaimed           public: [{ id, name }] of organiser-added guests nobody has claimed yet
  *   POST /:memberId/claim     a browser that has not joined binds itself to an unclaimed guest row
+ *   POST /:memberId/unlink    organiser: detach the device from a guest row (the row and RSVP stay)
  *   GET  /export.csv          organiser: CSV of name, RSVP, plus-ones, dietary needs and notes
  *
  * Privacy: dietary and accessibility notes are returned only to the organiser and to the guest
- * themselves. Removing a guest uses the existing DELETE /api/parties/:partyId/members/:memberId.
+ * themselves, and a note the organiser wrote is never returned to the guest. Removing a guest uses the
+ * existing DELETE /api/parties/:partyId/members/:memberId (self-leave of an organiser-added row unlinks).
  */
 import { Hono, type Context } from "hono";
 import type { AppEnv } from "../types.ts";
@@ -33,7 +35,12 @@ export interface GuestRow extends PartyMemberRow {
 	accessibility_notes: string | null;
 	plus_ones: number;
 	rsvp_updated_at: number | null;
+	added_by_organiser: 0 | 1;
+	dietary_notes_by_organiser: 0 | 1;
+	accessibility_notes_by_organiser: 0 | 1;
 }
+
+export type GuestNoteKind = "dietary" | "accessibility";
 
 export interface GuestDto {
 	id: string;
@@ -45,9 +52,13 @@ export interface GuestDto {
 	/** True once a browser is linked (they joined or claimed the row); false for organiser-added guests. */
 	onApp: boolean;
 	isMe: boolean;
-	/** Present only for the organiser and for the guest themselves. */
+	/** True for rows the organiser added by name (they may since have been claimed). */
+	addedByOrganiser: boolean;
+	/** Present only for the organiser and for the guest themselves (minus organiser-written notes). */
 	dietaryNotes?: string | null;
 	accessibilityNotes?: string | null;
+	/** The guest's own view only: which notes the organiser recorded (hidden from the guest). */
+	organiserNoted?: GuestNoteKind[];
 }
 
 export interface GuestListResponse {
@@ -58,7 +69,7 @@ export interface GuestListResponse {
 }
 
 const GUEST_COLUMNS = `id, party_id, browser_id, name, created_at, rsvp, dietary, dietary_notes, accessibility_notes,
-	plus_ones, rsvp_updated_at`;
+	plus_ones, rsvp_updated_at, added_by_organiser, dietary_notes_by_organiser, accessibility_notes_by_organiser`;
 
 function toGuestDto(row: GuestRow, viewer: { memberId?: string; admin: boolean }): GuestDto {
 	const isMe = row.id === viewer.memberId;
@@ -71,10 +82,20 @@ function toGuestDto(row: GuestRow, viewer: { memberId?: string; admin: boolean }
 		rsvpUpdatedAt: row.rsvp_updated_at,
 		onApp: row.browser_id !== null,
 		isMe,
+		addedByOrganiser: row.added_by_organiser === 1,
 	};
-	if (viewer.admin || isMe) {
+	if (viewer.admin) {
 		dto.dietaryNotes = row.dietary_notes;
 		dto.accessibilityNotes = row.accessibility_notes;
+	} else if (isMe) {
+		// Anyone with the link can claim an organiser-added row, so notes the organiser wrote stay
+		// organiser-only; the guest just learns that something was noted.
+		const hidden: GuestNoteKind[] = [];
+		if (row.dietary_notes !== null && row.dietary_notes_by_organiser === 1) hidden.push("dietary");
+		if (row.accessibility_notes !== null && row.accessibility_notes_by_organiser === 1) hidden.push("accessibility");
+		dto.dietaryNotes = hidden.includes("dietary") ? null : row.dietary_notes;
+		dto.accessibilityNotes = hidden.includes("accessibility") ? null : row.accessibility_notes;
+		dto.organiserNoted = hidden;
 	}
 	return dto;
 }
@@ -139,21 +160,58 @@ export function parseGuestFields(body: Record<string, unknown>, { allowName }: {
 	return columns;
 }
 
-/** Applies parsed columns to one member of the party; returns the updated row or undefined if missing. */
-async function updateGuest(db: D1Database, partyId: string, memberId: string, columns: GuestColumns): Promise<GuestRow | undefined> {
+const noteFlagColumns = {
+	dietary_notes: "dietary_notes_by_organiser",
+	accessibility_notes: "accessibility_notes_by_organiser",
+} as const;
+
+/**
+ * Applies parsed columns to one member of the party. `writer` records who wrote any notes: the guest's
+ * own write clears the organiser flag; an organiser write sets it only when the note actually changes
+ * (so re-saving a guest's own note from the edit form keeps it visible to them). A new name must be
+ * unique in the party (checked in the same statement). Returns the updated row, or undefined when the
+ * member is missing or the name is taken.
+ */
+async function updateGuest(
+	db: D1Database, partyId: string, memberId: string, columns: GuestColumns, writer: "member" | "organiser",
+): Promise<GuestRow | undefined> {
 	const entries = Object.entries(columns) as [keyof GuestColumns, string | number | null][];
 	if (entries.length === 0) throw apiError(400, "Nothing to update.");
-	// Column names come from parseGuestFields' fixed set, never from the request.
-	const assignments = entries.map(([column]) => `${column} = ?`);
-	const values = entries.map(([, value]) => value);
+	// Column names come from parseGuestFields' fixed set, never from the request. SET expressions see
+	// the row's values from before the update, so the CASEs compare against the old values.
+	const assignments: string[] = [];
+	const setValues: (string | number | null)[] = [];
+	for (const [column, value] of entries) {
+		assignments.push(`${column} = ?`);
+		setValues.push(value);
+		if (column === "dietary_notes" || column === "accessibility_notes") {
+			const flag = noteFlagColumns[column];
+			if (writer === "member") {
+				assignments.push(`${flag} = 0`);
+			} else {
+				assignments.push(`${flag} = CASE WHEN ${column} IS ? THEN ${flag} ELSE 1 END`);
+				setValues.push(value);
+			}
+		}
+	}
 	if (columns.rsvp !== undefined) {
-		assignments.push("rsvp_updated_at = ?");
-		values.push(Date.now());
+		assignments.push("rsvp_updated_at = CASE WHEN rsvp IS ? THEN rsvp_updated_at ELSE ? END");
+		setValues.push(columns.rsvp, Date.now());
+	}
+	const where = ["id = ?", "party_id = ?"];
+	const whereValues: string[] = [memberId, partyId];
+	if (columns.name !== undefined) {
+		where.push("NOT EXISTS (SELECT 1 FROM party_members WHERE party_id = ? AND name = ? COLLATE NOCASE AND id <> ?)");
+		whereValues.push(partyId, columns.name, memberId);
 	}
 	const row = await db.prepare(
-		`UPDATE party_members SET ${assignments.join(", ")} WHERE id = ? AND party_id = ? RETURNING ${GUEST_COLUMNS}`,
-	).bind(...values, memberId, partyId).first<GuestRow>();
+		`UPDATE party_members SET ${assignments.join(", ")} WHERE ${where.join(" AND ")} RETURNING ${GUEST_COLUMNS}`,
+	).bind(...setValues, ...whereValues).first<GuestRow>();
 	return row ?? undefined;
+}
+
+async function memberExists(db: D1Database, partyId: string, memberId: string): Promise<boolean> {
+	return Boolean(await db.prepare("SELECT 1 FROM party_members WHERE id = ? AND party_id = ?").bind(memberId, partyId).first());
 }
 
 guestRoutes.get("/", async (c) => {
@@ -213,7 +271,7 @@ guestRoutes.put("/me", async (c) => {
 	const member = await requireMember(c, c.req.param("partyId")!);
 	const body = await readJsonObject(c, { maxBytes: 4096, invalidMessage: "Your RSVP must be sent as JSON." });
 	const columns = parseGuestFields(body, { allowName: false });
-	const row = await updateGuest(requireDb(c), member.party_id, member.id, columns);
+	const row = await updateGuest(requireDb(c), member.party_id, member.id, columns, "member");
 	if (!row) throw apiError(404, "You are no longer part of this party.");
 	noStore(c);
 	return c.json({ guest: toGuestDto(row, { memberId: member.id, admin: false }) });
@@ -226,25 +284,30 @@ guestRoutes.post("/", async (c) => {
 	const columns = parseGuestFields(body, { allowName: true });
 	if (columns.name === undefined) throw apiError(400, "Name is required.");
 
-	const duplicate = await db.prepare("SELECT 1 FROM party_members WHERE party_id = ? AND name = ? COLLATE NOCASE")
-		.bind(party.id, columns.name).first();
-	if (duplicate) throw apiError(409, `${columns.name} is already on the guest list.`);
-
 	const now = Date.now();
 	const id = crypto.randomUUID();
 	const rsvp = columns.rsvp ?? "pending";
+	// One statement: respects the member cap and name uniqueness without a check-then-insert race.
 	const row = await db.prepare(`
 		INSERT INTO party_members (id, party_id, browser_id, name, created_at, rsvp, dietary, dietary_notes,
-			accessibility_notes, plus_ones, rsvp_updated_at)
-		SELECT ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?
+			accessibility_notes, plus_ones, rsvp_updated_at, added_by_organiser, dietary_notes_by_organiser,
+			accessibility_notes_by_organiser)
+		SELECT ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?
 		WHERE (SELECT COUNT(*) FROM party_members WHERE party_id = ?) < ?
+			AND NOT EXISTS (SELECT 1 FROM party_members WHERE party_id = ? AND name = ? COLLATE NOCASE)
 		RETURNING ${GUEST_COLUMNS}
 	`).bind(
 		id, party.id, columns.name, now, rsvp, columns.dietary ?? null, columns.dietary_notes ?? null,
 		columns.accessibility_notes ?? null, columns.plus_ones ?? 0, rsvp === "pending" ? null : now,
-		party.id, MAX_PARTY_MEMBERS,
+		columns.dietary_notes ? 1 : 0, columns.accessibility_notes ? 1 : 0,
+		party.id, MAX_PARTY_MEMBERS, party.id, columns.name,
 	).first<GuestRow>();
-	if (!row) throw apiError(409, `This party is full (${MAX_PARTY_MEMBERS} people).`);
+	if (!row) {
+		const duplicate = await db.prepare("SELECT 1 FROM party_members WHERE party_id = ? AND name = ? COLLATE NOCASE")
+			.bind(party.id, columns.name).first();
+		if (duplicate) throw apiError(409, `${columns.name} is already on the guest list.`);
+		throw apiError(409, `This party is full (${MAX_PARTY_MEMBERS} people).`);
+	}
 	noStore(c);
 	return c.json({ guest: toGuestDto(row, { admin: true }) }, 201);
 });
@@ -255,13 +318,11 @@ guestRoutes.put("/:memberId", async (c) => {
 	const body = await readJsonObject(c, { maxBytes: 4096, invalidMessage: "Guest details must be sent as JSON." });
 	const columns = parseGuestFields(body, { allowName: true });
 	const db = requireDb(c);
-	if (columns.name !== undefined) {
-		const duplicate = await db.prepare("SELECT 1 FROM party_members WHERE party_id = ? AND name = ? COLLATE NOCASE AND id <> ?")
-			.bind(party.id, columns.name, memberId).first();
-		if (duplicate) throw apiError(409, `${columns.name} is already on the guest list.`);
+	const row = await updateGuest(db, party.id, memberId, columns, "organiser");
+	if (!row) {
+		if (!(await memberExists(db, party.id, memberId))) throw apiError(404, "That person is not part of this party.");
+		throw apiError(409, `${columns.name ?? "That name"} is already on the guest list.`);
 	}
-	const row = await updateGuest(db, party.id, memberId, columns);
-	if (!row) throw apiError(404, "That person is not part of this party.");
 	const caller = await getMember(c, party.id);
 	noStore(c);
 	return c.json({ guest: toGuestDto(row, { memberId: caller?.id, admin: true }) });
@@ -283,14 +344,28 @@ guestRoutes.post("/:memberId/claim", async (c) => {
 				AND NOT EXISTS (SELECT 1 FROM party_members WHERE party_id = ? AND browser_id = ?)
 			RETURNING id, name
 		`).bind(browserId, memberId, party.id, party.id, browserId).first<Pick<PartyMemberRow, "id" | "name">>();
-	} catch {
-		throw apiError(409, "You have already joined this party on this device.");
+	} catch (error) {
+		// UNIQUE (party_id, browser_id): this browser joined concurrently. Anything else is a real failure.
+		if (error instanceof Error && /UNIQUE constraint failed/i.test(error.message)) {
+			throw apiError(409, "You have already joined this party on this device.");
+		}
+		throw error;
 	}
 	if (!claimed) {
-		const exists = await db.prepare("SELECT 1 FROM party_members WHERE id = ? AND party_id = ?").bind(memberId, party.id).first();
-		if (!exists) throw apiError(404, "That name is no longer on the guest list.");
+		if (!(await memberExists(db, party.id, memberId))) throw apiError(404, "That name is no longer on the guest list.");
 		throw apiError(409, "Someone has already claimed that name. Join with your own name instead.");
 	}
 	noStore(c);
 	return c.json({ member: toMemberDto(claimed) });
+});
+
+guestRoutes.post("/:memberId/unlink", async (c) => {
+	const party = await requireAdmin(c, c.req.param("partyId")!);
+	const memberId = requireMemberId(c);
+	const row = await requireDb(c).prepare(
+		`UPDATE party_members SET browser_id = NULL WHERE id = ? AND party_id = ? RETURNING ${GUEST_COLUMNS}`,
+	).bind(memberId, party.id).first<GuestRow>();
+	if (!row) throw apiError(404, "That person is not part of this party.");
+	noStore(c);
+	return c.json({ guest: toGuestDto(row, { admin: true }) });
 });

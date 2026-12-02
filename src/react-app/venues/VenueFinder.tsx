@@ -44,6 +44,8 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 			? { id: defaultLocation.label, label: defaultLocation.label, lat: defaultLocation.lat, lon: defaultLocation.lon }
 			: undefined);
 	const [groupSize, setGroupSize] = useState(String(defaultGroupSize ?? 10));
+	const [groupSizeEdited, setGroupSizeEdited] = useState(false);
+	const [appliedDefaultGroupSize, setAppliedDefaultGroupSize] = useState(defaultGroupSize);
 	const [searchedGroupSize, setSearchedGroupSize] = useState(10);
 	const [searchedLocation, setSearchedLocation] = useState("");
 	const [searchedCoordinates, setSearchedCoordinates] = useState<{ lat: number; lon: number }>();
@@ -76,6 +78,12 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 	const [resultsView, setResultsView] = useState<"list" | "map">("list");
 	const [error, setError] = useState("");
 	const [shareError, setShareError] = useState("");
+	// A later default (e.g. the party's confirmed headcount arriving) replaces the group size only while
+	// it is untouched and no search or shared shortlist has been loaded.
+	if (defaultGroupSize !== appliedDefaultGroupSize) {
+		setAppliedDefaultGroupSize(defaultGroupSize);
+		if (defaultGroupSize !== undefined && !groupSizeEdited && !hasSearched && !shareId) setGroupSize(String(defaultGroupSize));
+	}
 	const promptIntent = interpreted?.prompt === prompt.trim() ? interpreted.intent : parseSearchIntent(prompt);
 
 	const applySharedSearch = useCallback((shared: SharedSearchResponse) => {
@@ -653,7 +661,10 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 										id="groupSize"
 										type="number"
 										value={groupSize}
-										onChange={(event) => setGroupSize(event.target.value)}
+										onChange={(event) => {
+											setGroupSize(event.target.value);
+											setGroupSizeEdited(true);
+										}}
 										min="1"
 										max="10000"
 										step="1"

@@ -229,12 +229,18 @@ partyRoutes.delete("/:partyId/members/:memberId", async (c) => {
 	const party = await requireParty(c, c.req.param("partyId"));
 	const memberId = c.req.param("memberId");
 	if (!isValidUuid(memberId)) throw apiError(400, "The member id is invalid.");
-	const target = await db.prepare("SELECT id FROM party_members WHERE id = ? AND party_id = ?")
-		.bind(memberId, party.id).first<Pick<PartyMemberRow, "id">>();
+	const target = await db.prepare("SELECT id, added_by_organiser FROM party_members WHERE id = ? AND party_id = ?")
+		.bind(memberId, party.id).first<Pick<PartyMemberRow, "id"> & { added_by_organiser: number }>();
 	if (!target) throw apiError(404, "That person is not part of this party.");
 
 	const [admin, caller] = await Promise.all([isAdmin(c, party), getMember(c, party.id)]);
 	if (!admin && caller?.id !== target.id) throw apiError(403, "Only the organiser can remove other people.");
+	if (!admin && target.added_by_organiser === 1) {
+		// Guests & RSVP (0006): leaving a row the organiser added (and this device claimed) only unlinks
+		// this device, so the organiser's entry survives a mistaken or malicious claim.
+		await db.prepare("UPDATE party_members SET browser_id = NULL WHERE id = ? AND party_id = ?").bind(target.id, party.id).run();
+		return c.json({ ok: true });
+	}
 
 	await db.prepare("DELETE FROM party_members WHERE id = ? AND party_id = ?").bind(target.id, party.id).run();
 	return c.json({ ok: true });

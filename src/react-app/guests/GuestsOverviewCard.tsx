@@ -1,3 +1,4 @@
+import { rsvpLabels } from "../../shared/guests.ts";
 import { Link } from "../components/Link";
 import { usePartyContext } from "../party/party-context";
 import { rsvpIcons, useGuestList } from "./guests-api";
@@ -25,7 +26,7 @@ export function GuestsOverviewCard() {
 				</div>
 			) : (
 				<div className="cluster">
-					<span className="glance-muted"><span aria-hidden="true">{rsvpIcons[me.rsvp]}</span> You said {me.rsvp === "yes" ? "yes" : me.rsvp === "maybe" ? "maybe" : "you can’t make it"}</span>
+					<span className="glance-muted"><span aria-hidden="true">{rsvpIcons[me.rsvp]}</span> Your answer: {rsvpLabels[me.rsvp]}</span>
 					<Link to={tabHref("guests")} className="btn btn-secondary btn-sm">Change RSVP</Link>
 				</div>
 			))}

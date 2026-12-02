@@ -10,7 +10,8 @@ export function VenuesTab() {
 	// user chooses to load a newer search someone else started.
 	const [shownSearchId, setShownSearchId] = useState(party.activeSearchId ?? "");
 	const [finderKey, setFinderKey] = useState(0);
-	// Default group size: confirmed headcount (yes + plus-ones), else the member count.
+	// Default group size: confirmed headcount (yes + plus-ones), else the member count. The finder renders
+	// straight away with the member count and adopts the headcount when it arrives (unless edited).
 	const headcount = useHeadcount();
 	const defaultGroupSize = headcount.confirmed !== undefined && headcount.confirmed >= 2 ? headcount.confirmed
 		: members.length >= 2 ? members.length : undefined;
@@ -27,7 +28,7 @@ export function VenuesTab() {
 					}}>Show the latest shortlist</button>
 				</div>
 			)}
-			{headcount.loading ? <p className="loading-card" role="status">Loading the venue finder…</p> : <VenueFinder
+			<VenueFinder
 				key={finderKey}
 				partyId={partyId}
 				initialSearchId={shownSearchId || undefined}
@@ -37,7 +38,7 @@ export function VenuesTab() {
 					setShownSearchId(searchId);
 					void refresh();
 				}}
-			/>}
+			/>
 		</div>
 	);
 }
