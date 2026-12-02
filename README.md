@@ -13,6 +13,19 @@
 - Parties hold up to 200 members. Party data is stored in D1 and does not currently expire.
 - Recently viewed parties are remembered in this browser's local storage and listed on the landing page.
 
+## Party tabs
+
+Each tab is a self-contained feature (route module, migration and client folder); see `CLAUDE.md` for how they plug in.
+
+- **💌 Guests**: RSVP yes / maybe / can't make it, plus-ones (up to 3), dietary tags and private notes. The confirmed headcount (yes + plus-ones) becomes the venue finder's default group size. The organiser can add people by name who won't use the app; anyone opening the invite can claim one of those names ("I'm on the list"), and the organiser can unlink a wrong claim. Dietary and accessibility notes are visible only to the organiser and the guest who wrote them; notes the organiser writes are never shown to whoever claims the name. The organiser can export a CSV (formula-injection safe).
+- **📅 Dates**: a Doodle-style availability poll. The organiser proposes dates (or quick-adds e.g. every Thursday and Friday in December), everyone answers yes / maybe / no, the best options are ranked (yes = 2, maybe = 1, fewest "no" breaks ties) and flagged when they work for everyone. Locking in a date sets the party date and starts the countdown. Optional deadline.
+- **📍 Venues**: the venue finder below, with the party's shared shortlist and votes.
+- **🕰️ Itinerary**: a timed run of the night. "Build from the vote" turns the top-voted venue in each category into a plan; items can be added, edited and reordered, with straight-line walking estimates and OpenStreetMap directions between stops. Times after midnight roll over to the next day. Everyone can add the plan to their calendar: `.ics` download, Google Calendar, or a subscribable feed at `/api/parties/<id>/itinerary/calendar.ics`. Itinerary notes are visible to anyone with the party link or the feed.
+- **💷 Budget**: a shared kitty in whole pence. Anyone can log an expense paid by any member, split equally or by exact amounts; balances and a minimal set of settle-up transfers are shown, and the payer, payee or organiser can mark a transfer paid (idempotent, so two taps don't double-record). Spend per head is compared with the party's budget per head, and the organiser can keep a planned-vs-actual list. People with expenses or payments can't be removed until they're taken out of them, so nobody's debt silently disappears.
+- **🎁 Secret Santa**: opt-in (4+ people), spend limit, exchange date, wishlists, and "keep apart" rules that everyone can see. The server draws a single random chain where possible; each person sees only their own match, behind an unwrap. The organiser sees only how many have opened theirs, never the pairs, and the number of draws is shown to everyone so redraw-shopping is visible. Drawn participants can't be removed until the draw is reset.
+- **🏆 Awards & fun**: secret-ballot office awards (with a kind starter pack). Votes are hidden until the organiser reveals; the reveal is final and results are frozen at that moment. "Awards night" presents one award at a time for screen-sharing. The toolkit has cracker jokes, icebreakers, "would you rather" and a "who goes next?" picker.
+- **✉️ Invite**: a printable / downloadable invite card with QR code, ready-made Slack/Teams and email messages, and native sharing. Invite links unfurl with the party's name, date and area (never notes) in Slack, Teams, WhatsApp and iMessage. The app is installable as a PWA.
+
 ## Venue finder
 
 The venue finder helps an office group shortlist potential venues for a Christmas night out. It works inside a party (Venues tab) or on its own at `/venues`. Describe the evening you have in mind, then set the location, group size, and search radius. The app suggests separate activity, food, and drinks searches; you can adjust the category choices before searching.
@@ -92,11 +105,11 @@ Worker tests for parties use an in-memory D1-compatible database built on `node:
 
 ## Deploy
 
-Build and deploy to Cloudflare Workers using the configured Wrangler project. The configured custom domain is `christmasdo.app`; update the route when deploying to another domain. Set the Worker secret before relying on search in production:
+Pushes to `main` are built and deployed automatically by Cloudflare Workers Builds (about 90 seconds after the push). The build does **not** apply D1 migrations, so apply any new migration to the remote database *before* pushing the code that needs it:
 
 ```bash
-npm run build
-npx wrangler d1 migrations apply christmasdo-db --remote
-npx wrangler secret put GEOAPIFY_API_KEY
-npm run deploy
+npx wrangler d1 migrations apply christmasdo-db --remote   # before pushing schema-dependent code
+git push origin main                                       # Workers Builds deploys it
 ```
+
+Migrations must stay additive and backward compatible with the currently deployed code for that window. A manual `npm run build && npm run deploy` also works, but a Workers Builds deploy of an earlier push can land afterwards and replace it, so prefer pushing. The configured custom domain is `christmasdo.app`; update the route when deploying to another domain. Set the Geoapify secret once with `npx wrangler secret put GEOAPIFY_API_KEY`.

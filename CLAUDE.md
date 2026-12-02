@@ -13,7 +13,8 @@ npm run build   # tsc -b && vite build
 npm run dev     # Vite + local Worker; first run: npx wrangler d1 migrations apply christmasdo-db --local
 ```
 
-Never run `--remote` wrangler commands or `wrangler deploy` from a feature branch.
+Never run `--remote` wrangler commands or `wrangler deploy` from a feature branch. Pushes to `main`
+autodeploy via Workers Builds; remote D1 migrations are applied manually **before** the push (see README).
 
 ## Layout
 
@@ -62,6 +63,13 @@ Cloudflare serves `index.html` for unknown navigation paths (`not_found_handling
   keeps it in localStorage `christmasdo-admin:<partyId>` and sends `X-Party-Admin`. Membership does
   **not** imply admin and admin does not imply membership.
 - Anyone with the party id can read it and join. Treat party data as visible to everyone invited.
+- **Member removal is guarded by foreign keys.** Feature tables that must not lose data when someone
+  leaves (budget expenses/shares/payments, Secret Santa assignments) reference `party_members` with the
+  default `NO ACTION` (never `RESTRICT`, which breaks the party-delete cascade). `DELETE
+  /members/:memberId` turns the resulting FK failure into a friendly 409. Use `ON DELETE CASCADE` only
+  for data that may safely vanish with the member. A non-organiser "leaving" a guest row the organiser
+  added only unlinks their device (Guests & RSVP).
+- Member order is `created_at ASC, rowid ASC` (join order, deterministic for same-millisecond joins).
 
 ### API conventions
 
