@@ -13,6 +13,7 @@ import type { ComponentType } from "react";
 import { Overview } from "./Overview";
 import { VenuesOverviewCard } from "../venues/VenuesOverviewCard";
 import { VenuesTab } from "../venues/VenuesTab";
+import { InviteOverviewCard, InviteTab } from "../invite";
 
 export interface PartyTab {
 	id: string;
@@ -26,4 +27,5 @@ export interface PartyTab {
 export const partyTabs: readonly PartyTab[] = [
 	{ id: "overview", label: "Overview", icon: "🎄", component: Overview },
 	{ id: "venues", label: "Venues", icon: "📍", component: VenuesTab, overviewCard: VenuesOverviewCard },
+	{ id: "invite", label: "Invite", icon: "✉️", component: InviteTab, overviewCard: InviteOverviewCard },
 ];

@@ -1,0 +1,20 @@
+{
+	"name": "Christmas Do",
+	"short_name": "Christmas Do",
+	"description": "Plan your office Christmas party together: one invite link, a countdown, venue votes and RSVPs.",
+	"id": "/",
+	"start_url": "/",
+	"scope": "/",
+	"display": "standalone",
+	"lang": "en-GB",
+	"dir": "ltr",
+	"background_color": "#fbf6ec",
+	"theme_color": "#143a2a",
+	"categories": ["productivity", "social", "lifestyle"],
+	"icons": [
+		{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+		{ "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+		{ "src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+		{ "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+	]
+}
