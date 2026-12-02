@@ -17,6 +17,8 @@ import { BudgetOverviewCard } from "../budget/BudgetOverviewCard";
 import { BudgetTab } from "../budget/BudgetTab";
 import { ItineraryOverviewCard } from "../itinerary/ItineraryOverviewCard";
 import { ItineraryTab } from "../itinerary/ItineraryTab";
+import { SantaOverviewCard } from "../santa/SantaOverviewCard";
+import { SantaTab } from "../santa/SantaTab";
 import { VenuesOverviewCard } from "../venues/VenuesOverviewCard";
 import { VenuesTab } from "../venues/VenuesTab";
 import { InviteOverviewCard, InviteTab } from "../invite";
@@ -37,4 +39,5 @@ export const partyTabs: readonly PartyTab[] = [
 	{ id: "invite", label: "Invite", icon: "✉️", component: InviteTab, overviewCard: InviteOverviewCard },
 	{ id: "budget", label: "Budget", icon: "💷", component: BudgetTab, overviewCard: BudgetOverviewCard },
 	{ id: "plan", label: "Itinerary", icon: "🕰️", component: ItineraryTab, overviewCard: ItineraryOverviewCard },
+	{ id: "santa", label: "Secret Santa", icon: "🎁", component: SantaTab, overviewCard: SantaOverviewCard },
 ];

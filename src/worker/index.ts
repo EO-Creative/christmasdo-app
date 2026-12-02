@@ -13,6 +13,7 @@ import { invitePreviewRoutes } from "./routes/invite-preview.ts";
 import { itineraryRoutes } from "./routes/itinerary.ts";
 import { locationRoutes } from "./routes/locations.ts";
 import { partyRoutes } from "./routes/parties.ts";
+import { santaRoutes } from "./routes/santa.ts";
 import { searchRoutes } from "./routes/searches.ts";
 import { venueRoutes } from "./routes/venues.ts";
 
@@ -31,6 +32,7 @@ const routeModules: ReadonlyArray<readonly [string, Hono<AppEnv>]> = [
 	["/api/parties/:partyId/guests", guestRoutes],
 	["/api/parties/:partyId/budget", budgetRoutes],
 	["/api/parties/:partyId/itinerary", itineraryRoutes], // includes /calendar.ics
+	["/api/parties/:partyId/santa", santaRoutes],
 ];
 
 for (const [path, routes] of routeModules) app.route(path, routes);
