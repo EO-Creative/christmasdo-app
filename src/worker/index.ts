@@ -10,6 +10,7 @@ import { guestRoutes } from "./routes/guests.ts";
 import { budgetRoutes } from "./routes/budget.ts";
 import { interpretRoutes } from "./routes/interpret.ts";
 import { invitePreviewRoutes } from "./routes/invite-preview.ts";
+import { itineraryRoutes } from "./routes/itinerary.ts";
 import { locationRoutes } from "./routes/locations.ts";
 import { partyRoutes } from "./routes/parties.ts";
 import { searchRoutes } from "./routes/searches.ts";
@@ -29,6 +30,7 @@ const routeModules: ReadonlyArray<readonly [string, Hono<AppEnv>]> = [
 	["/p", invitePreviewRoutes], // link-preview meta for invite pages (assets.run_worker_first)
 	["/api/parties/:partyId/guests", guestRoutes],
 	["/api/parties/:partyId/budget", budgetRoutes],
+	["/api/parties/:partyId", itineraryRoutes], // /itinerary, /calendar.ics
 ];
 
 for (const [path, routes] of routeModules) app.route(path, routes);
