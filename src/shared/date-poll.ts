@@ -92,10 +92,11 @@ export function tallyAnswers(optionIds: readonly string[], answerMaps: Iterable<
 	return tallies;
 }
 
-/** The next state when tapping a three-state toggle: (unanswered) → yes → maybe → no → yes. */
-export function nextDateAnswer(current: DateAnswer | undefined): DateAnswer {
+/** The next state when tapping the toggle: unanswered → yes → maybe → no → unanswered (cleared). */
+export function nextDateAnswer(current: DateAnswer | undefined): DateAnswer | undefined {
 	if (current === "yes") return "maybe";
 	if (current === "maybe") return "no";
+	if (current === "no") return undefined;
 	return "yes";
 }
 

@@ -14,7 +14,7 @@ import { Hono, type Context } from "hono";
 import type { AppEnv } from "../types.ts";
 import { apiError, noStore, readJsonObject, rejectUnknownKeys, requireDb } from "../lib/http.ts";
 import { getMember, isAdmin, requireAdmin, requireMember, requireParty } from "../lib/party-auth.ts";
-import { MAX_PARTY_MEMBERS, type PartyMemberRow, type PartyRow } from "../lib/parties.ts";
+import type { PartyMemberRow, PartyRow } from "../lib/parties.ts";
 import { isValidIsoDate, isValidTime, isValidUuid, optionalText } from "../lib/validation.ts";
 import {
 	buildDatePollView, isDateAnswer, MAX_DATE_OPTION_LABEL, MAX_DATE_OPTIONS,
@@ -58,10 +58,9 @@ async function loadPollState(db: D1Database, partyId: string): Promise<DatePollS
 async function loadView(db: D1Database, partyId: string, myMemberId: string | null): Promise<DatePollView> {
 	const [pollResult, optionsResult, membersResult, responsesResult] = await db.batch([
 		db.prepare("SELECT status, deadline, chosen_option_id FROM date_polls WHERE party_id = ?").bind(partyId),
-		db.prepare("SELECT id, date, start_time, label FROM date_options WHERE party_id = ? ORDER BY date, start_time LIMIT ?")
-			.bind(partyId, MAX_DATE_OPTIONS),
-		db.prepare("SELECT id, name FROM party_members WHERE party_id = ? ORDER BY created_at ASC, id ASC LIMIT ?")
-			.bind(partyId, MAX_PARTY_MEMBERS),
+		// Both are capped on insert (MAX_DATE_OPTIONS here, MAX_PARTY_MEMBERS on join), so no LIMIT that could hide rows.
+		db.prepare("SELECT id, date, start_time, label FROM date_options WHERE party_id = ? ORDER BY date, start_time").bind(partyId),
+		db.prepare("SELECT id, name FROM party_members WHERE party_id = ? ORDER BY created_at ASC, rowid ASC").bind(partyId),
 		db.prepare(`SELECT r.option_id, r.member_id, r.answer FROM date_responses r
 			JOIN date_options o ON o.id = r.option_id WHERE o.party_id = ?`).bind(partyId),
 	]);
@@ -90,12 +89,15 @@ async function respondWithView(c: Context<AppEnv>, party: Pick<PartyRow, "id">, 
 	return c.json(view, status);
 }
 
-/** Upserts poll state columns (creates the row on first write). */
-function upsertPoll(db: D1Database, partyId: string, state: DatePollState): D1PreparedStatement {
-	return db.prepare(`INSERT INTO date_polls (party_id, status, deadline, chosen_option_id, updated_at) VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT (party_id) DO UPDATE SET status = excluded.status, deadline = excluded.deadline,
-			chosen_option_id = excluded.chosen_option_id, updated_at = excluded.updated_at`)
-		.bind(partyId, state.status, state.deadline, state.chosenOptionId, Date.now());
+/** Creates the poll state row with defaults if it does not exist yet (never touches an existing row). */
+function ensurePollRow(db: D1Database, partyId: string): D1PreparedStatement {
+	return db.prepare(`INSERT INTO date_polls (party_id, status, deadline, chosen_option_id, updated_at)
+		VALUES (?, 'open', NULL, NULL, ?) ON CONFLICT (party_id) DO NOTHING`).bind(partyId, Date.now());
+}
+
+/** True for SQLite/D1 foreign key violations (e.g. a date option deleted while answers were being saved). */
+function isForeignKeyError(error: unknown): boolean {
+	return error instanceof Error && /FOREIGN KEY/i.test(error.message);
 }
 
 function requireOpen(state: DatePollState): void {
@@ -141,11 +143,17 @@ dateRoutes.put("/answers", async (c) => {
 	}
 
 	const now = Date.now();
-	await db.batch(entries.map(([optionId, answer]) => answer === null
-		? db.prepare("DELETE FROM date_responses WHERE option_id = ? AND member_id = ?").bind(optionId, member.id)
-		: db.prepare(`INSERT INTO date_responses (option_id, member_id, answer, updated_at) VALUES (?, ?, ?, ?)
-			ON CONFLICT (option_id, member_id) DO UPDATE SET answer = excluded.answer, updated_at = excluded.updated_at`)
-			.bind(optionId, member.id, answer as DateAnswer, now)));
+	try {
+		await db.batch(entries.map(([optionId, answer]) => answer === null
+			? db.prepare("DELETE FROM date_responses WHERE option_id = ? AND member_id = ?").bind(optionId, member.id)
+			: db.prepare(`INSERT INTO date_responses (option_id, member_id, answer, updated_at) VALUES (?, ?, ?, ?)
+				ON CONFLICT (option_id, member_id) DO UPDATE SET answer = excluded.answer, updated_at = excluded.updated_at`)
+				.bind(optionId, member.id, answer as DateAnswer, now)));
+	} catch (error) {
+		// An option (or this membership) was deleted between the check above and the write.
+		if (isForeignKeyError(error)) throw apiError(404, "One of those dates is no longer in the poll. Refresh and try again.");
+		throw error;
+	}
 	return respondWithView(c, { id: member.party_id });
 });
 
@@ -184,10 +192,16 @@ dateRoutes.post("/options", async (c) => {
 			: `The poll can hold ${MAX_DATE_OPTIONS} dates; there is room for ${room} more.`);
 	}
 
-	const now = Date.now();
-	await db.batch(fresh.map((date) => db.prepare(
-		"INSERT INTO date_options (id, party_id, date, start_time, label, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
-	).bind(crypto.randomUUID(), party.id, date, startTime, label, now)));
+	// One statement, all or nothing: the cap is re-checked in SQL so concurrent adds can never exceed it.
+	// (SQLite materialises the SELECT before inserting because it reads the target table.)
+	const rows = JSON.stringify(fresh.map((date) => [crypto.randomUUID(), date]));
+	const inserted = await db.prepare(`INSERT INTO date_options (id, party_id, date, start_time, label, created_at)
+		SELECT json_extract(value, '$[0]'), ?, json_extract(value, '$[1]'), ?, ?, ?
+		FROM json_each(?)
+		WHERE (SELECT COUNT(*) FROM date_options WHERE party_id = ?) + json_array_length(?) <= ?
+		ON CONFLICT DO NOTHING`)
+		.bind(party.id, startTime, label, Date.now(), rows, party.id, rows, MAX_DATE_OPTIONS).run();
+	if (!inserted.meta.changes) throw apiError(409, "The poll changed while you were adding dates. Refresh and try again.");
 	return respondWithView(c, party, 201);
 });
 
@@ -210,28 +224,40 @@ dateRoutes.patch("/", async (c) => {
 	rejectUnknownKeys(body, ["status", "deadline"]);
 	if (body.status === undefined && body.deadline === undefined) throw apiError(400, "Nothing to update.");
 
-	const state = await loadPollState(db, party.id);
-	const next: DatePollState = { ...state };
+	const now = Date.now();
+	// Only the columns this request changes are written, so concurrent organiser actions don't clobber each other.
+	const assignments: string[] = [];
+	const values: (string | number | null)[] = [];
 	if (body.status !== undefined) {
 		if (body.status !== "open" && body.status !== "closed") throw apiError(400, "Status must be open or closed.");
-		next.status = body.status;
-		// Reopening releases the locked-in choice; the party's date stays as it is until a new lock-in.
-		if (body.status === "open") next.chosenOptionId = null;
+		assignments.push("status = ?");
+		values.push(body.status);
+		if (body.status === "open") {
+			// Reopening releases the locked-in choice (the party's date stays until a new lock-in)…
+			assignments.push("chosen_option_id = NULL");
+			// …and drops a deadline that has already passed, or the reopened poll would still refuse answers.
+			if (body.deadline === undefined) {
+				assignments.push("deadline = CASE WHEN deadline IS NOT NULL AND deadline <= ? THEN NULL ELSE deadline END");
+				values.push(now);
+			}
+		}
 	}
 	if (body.deadline !== undefined) {
-		if (body.deadline === null) {
-			next.deadline = null;
-		} else {
-			const now = Date.now();
+		if (body.deadline !== null) {
 			if (typeof body.deadline !== "number" || !Number.isSafeInteger(body.deadline)) {
 				throw apiError(400, "The deadline must be a time in milliseconds.");
 			}
 			if (body.deadline <= now) throw apiError(400, "Choose a deadline in the future.");
 			if (body.deadline > now + MAX_DEADLINE_AHEAD_MS) throw apiError(400, "Choose a deadline within the next year.");
-			next.deadline = body.deadline;
 		}
+		assignments.push("deadline = ?");
+		values.push(body.deadline);
 	}
-	await upsertPoll(db, party.id, next).run();
+	await db.batch([
+		ensurePollRow(db, party.id),
+		// Column names are fixed strings above, never taken from the request.
+		db.prepare(`UPDATE date_polls SET ${assignments.join(", ")}, updated_at = ? WHERE party_id = ?`).bind(...values, now, party.id),
+	]);
 	return respondWithView(c, party);
 });
 
@@ -245,13 +271,19 @@ dateRoutes.post("/lock", async (c) => {
 		.bind(body.optionId, party.id).first<DateOptionRow>();
 	if (!option) throw apiError(404, "That date is not in this poll.");
 
-	const state = await loadPollState(db, party.id);
 	const now = Date.now();
-	await db.batch([
-		upsertPoll(db, party.id, { ...state, status: "closed", chosenOptionId: option.id }),
-		// Keep the party's existing start time when the option has none.
-		db.prepare("UPDATE parties SET event_date = ?, start_time = coalesce(?, start_time), updated_at = ? WHERE id = ?")
-			.bind(option.date, option.start_time, now, party.id),
-	]);
+	try {
+		await db.batch([
+			ensurePollRow(db, party.id),
+			db.prepare("UPDATE date_polls SET status = 'closed', chosen_option_id = ?, updated_at = ? WHERE party_id = ?")
+				.bind(option.id, now, party.id),
+			// Keep the party's existing start time when the option has none.
+			db.prepare("UPDATE parties SET event_date = ?, start_time = coalesce(?, start_time), updated_at = ? WHERE id = ?")
+				.bind(option.date, option.start_time, now, party.id),
+		]);
+	} catch (error) {
+		if (isForeignKeyError(error)) throw apiError(404, "That date was just removed from the poll.");
+		throw error;
+	}
 	return respondWithView(c, party);
 });

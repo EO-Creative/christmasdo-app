@@ -1,106 +1,23 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useMemo } from "react";
 import {
 	buildDatePollView, deadlineCountdown, formatPollDate, formatPollDateLong, isPastIsoDate, localIsoDate, nextDateAnswer,
 	type DateAnswer, type DatePollOption, type DatePollView,
 } from "../../shared/date-poll.ts";
 import { Link } from "../components/Link";
-import { ApiRequestError, errorMessage } from "../lib/api";
 import { useMediaQuery, useNow } from "../lib/hooks";
 import { usePartyContext } from "../party/party-context";
 import { DatePollAdmin } from "./DatePollAdmin";
-import { answerLabels, answerSymbols, datesPath, describeOptionTime, joinNames } from "./date-poll-client";
+import { answerLabels, answerSymbols, describeOptionTime, joinNames } from "./date-poll-client";
+import { useDatePollSync, type SaveState } from "./useDatePollSync";
 import "./dates.css";
-
-type SaveState = { status: "idle" | "saving" | "saved" } | { status: "error"; message: string };
-
-const SAVE_DELAY_MS = 600;
 
 /** The Dates tab: a Doodle-style availability poll for choosing the party date. */
 export function DatesTab() {
-	const { partyId, api, isAdmin, tabHref } = usePartyContext();
+	const { isAdmin, tabHref } = usePartyContext();
 	const now = useNow(30_000);
 	const wide = useMediaQuery("(min-width: 760px)");
-	const [server, setServer] = useState<DatePollView>();
-	const [loadError, setLoadError] = useState("");
-	const [mine, setMine] = useState<Record<string, DateAnswer>>({});
-	const [save, setSave] = useState<SaveState>({ status: "idle" });
-	/** Answers changed locally but not yet acknowledged by the server. */
-	const unsaved = useRef<Record<string, DateAnswer>>({});
-	const timer = useRef<number | undefined>(undefined);
-
-	/** Applies a fresh server view; keeps local answers that are still waiting to be saved. */
-	const applyServerView = useCallback((data: DatePollView) => {
-		setServer(data);
-		setMine({ ...data.myAnswers, ...unsaved.current });
-	}, []);
-
-	const load = useCallback(async () => {
-		try {
-			const data = await api<DatePollView>(datesPath(partyId));
-			applyServerView(data);
-			setLoadError("");
-		} catch (caught) {
-			setLoadError(errorMessage(caught, "Could not load the date poll."));
-		}
-	}, [api, applyServerView, partyId]);
-
-	useEffect(() => {
-		let active = true;
-		const fetchView = () => api<DatePollView>(datesPath(partyId))
-			.then((data) => {
-				if (!active) return;
-				applyServerView(data);
-				setLoadError("");
-			})
-			.catch((caught) => { if (active) setLoadError(errorMessage(caught, "Could not load the date poll.")); });
-		void fetchView();
-		const onVisible = () => {
-			if (document.visibilityState === "visible" && Object.keys(unsaved.current).length === 0) void fetchView();
-		};
-		document.addEventListener("visibilitychange", onVisible);
-		return () => {
-			active = false;
-			document.removeEventListener("visibilitychange", onVisible);
-		};
-	}, [api, applyServerView, partyId]);
-
-	const flush = useCallback(async () => {
-		window.clearTimeout(timer.current);
-		const payload = unsaved.current;
-		if (Object.keys(payload).length === 0) return;
-		setSave({ status: "saving" });
-		try {
-			const data = await api<DatePollView>(`${datesPath(partyId)}/answers`, { method: "PUT", json: { answers: payload } });
-			// Drop only the answers that this request saved and that have not changed since.
-			unsaved.current = Object.fromEntries(Object.entries(unsaved.current)
-				.filter(([optionId, answer]) => payload[optionId] !== answer));
-			applyServerView(data);
-			setSave(Object.keys(unsaved.current).length ? { status: "saving" } : { status: "saved" });
-		} catch (caught) {
-			if (caught instanceof ApiRequestError && (caught.status === 409 || caught.status === 404)) {
-				// The poll closed, the deadline passed, or a date was removed: resync with the server.
-				unsaved.current = {};
-				await load();
-			}
-			setSave({ status: "error", message: errorMessage(caught, "Could not save your answers.") });
-		}
-	}, [api, applyServerView, load, partyId]);
-
-	// Save anything pending when leaving the tab.
-	useEffect(() => () => {
-		window.clearTimeout(timer.current);
-		if (Object.keys(unsaved.current).length) {
-			void api(`${datesPath(partyId)}/answers`, { method: "PUT", json: { answers: unsaved.current } }).catch(() => undefined);
-		}
-	}, [api, partyId]);
-
-	const answer = useCallback((optionId: string, value: DateAnswer) => {
-		setMine((current) => ({ ...current, [optionId]: value }));
-		unsaved.current = { ...unsaved.current, [optionId]: value };
-		setSave({ status: "saving" });
-		window.clearTimeout(timer.current);
-		timer.current = window.setTimeout(() => void flush(), SAVE_DELAY_MS);
-	}, [flush]);
+	const { server, mine, save, loadError, load, cycle, retry, perform } = useDatePollSync();
+	const flush = retry;
 
 	/** The server view with my local (optimistic) answers applied and re-ranked. */
 	const view = useMemo(() => {
@@ -144,7 +61,7 @@ export function DatesTab() {
 						{view.options.length === 0
 							? "No candidate dates yet."
 							: canAnswer
-								? "Tap each date to cycle through ✓ yes, ~ maybe and ✗ no. Your answers save automatically."
+								? "Tap each date to cycle through ✓ yes, ~ maybe and ✗ no (once more clears it). Your answers save automatically."
 								: "Answers are closed for now. Here’s how everyone replied."}
 					</p>
 				)}
@@ -175,12 +92,12 @@ export function DatesTab() {
 						: "The organiser hasn’t suggested any dates yet. Check back soon. The mince pies can wait."}</p>
 				</div>
 			) : wide ? (
-				<AvailabilityMatrix view={view} today={today} canAnswer={canAnswer} onAnswer={answer} />
+				<AvailabilityMatrix view={view} today={today} canAnswer={canAnswer} onAnswer={cycle} />
 			) : (
-				<AvailabilityCards view={view} today={today} canAnswer={canAnswer} onAnswer={answer} />
+				<AvailabilityCards view={view} today={today} canAnswer={canAnswer} onAnswer={cycle} />
 			)}
 
-			{isAdmin && <DatePollAdmin view={view} today={today} onView={applyServerView} />}
+			{isAdmin && <DatePollAdmin view={view} today={today} perform={perform} />}
 		</div>
 	);
 }
@@ -236,10 +153,14 @@ interface GridProps {
 	view: DatePollView;
 	today: string;
 	canAnswer: boolean;
-	onAnswer: (optionId: string, answer: DateAnswer) => void;
+	/** Advances my answer for that date to the next state (yes → maybe → no → unanswered). */
+	onAnswer: (optionId: string) => void;
 }
 
-/** My answer for one date: a button that cycles ✓ → ~ → ✗. */
+/**
+ * My answer for one date: a button that cycles ✓ → ~ → ✗ → unanswered. Its accessible name starts
+ * with the visible text ("Yes", "Reply", …) followed by the date, so voice control matches it.
+ */
 function AnswerToggle({ option, answer, disabled, onAnswer, size = "md" }: {
 	option: DatePollOption;
 	answer: DateAnswer | undefined;
@@ -248,17 +169,21 @@ function AnswerToggle({ option, answer, disabled, onAnswer, size = "md" }: {
 	size?: "md" | "lg";
 }) {
 	const state = answer ?? "unset";
-	const label = `${formatPollDateLong(option.date)}${option.startTime ? ` at ${option.startTime}` : ""}: ${answer ? answerLabels[answer] : "not answered"}.`;
+	const next = nextDateAnswer(answer);
 	return (
 		<button
 			type="button"
 			className={`dates-toggle dates-toggle-${state} dates-toggle-${size}`}
 			disabled={disabled}
-			aria-label={disabled ? label : `${label} Change answer`}
-			onClick={() => onAnswer(option.id, nextDateAnswer(answer))}
+			title={disabled ? undefined : `Change to ${next ? answerLabels[next].toLowerCase() : "no reply"}`}
+			onClick={() => onAnswer(option.id)}
 		>
 			<span className="dates-toggle-symbol" aria-hidden="true">{answer ? answerSymbols[answer] : "?"}</span>
-			<span className="dates-toggle-text" aria-hidden="true">{answer ? answerLabels[answer] : "Reply"}</span>
+			<span className="dates-toggle-text">{answer ? answerLabels[answer] : "Reply"}</span>
+			<span className="visually-hidden">
+				{`, ${formatPollDateLong(option.date)}${option.startTime ? ` at ${option.startTime}` : ""}`}
+				{!answer && " (not answered yet)"}
+			</span>
 		</button>
 	);
 }
@@ -312,7 +237,7 @@ function AvailabilityCards({ view, today, canAnswer, onAnswer }: GridProps) {
 				const classes = ["dates-card", option.best && !view.poll.chosenOptionId ? "is-best" : "", chosen ? "is-chosen" : ""].filter(Boolean).join(" ");
 				return (
 					<li key={option.id} className={classes}>
-						{option.best && !view.poll.chosenOptionId && <span className="dates-ribbon">★ Best</span>}
+						{option.best && !view.poll.chosenOptionId && <span className="dates-ribbon"><span aria-hidden="true">★ </span>Best</span>}
 						<div className="dates-card-main">
 							<div className="dates-calendar" aria-hidden="true">
 								<span className="dates-calendar-month">{month}</span>
@@ -369,7 +294,7 @@ function AvailabilityMatrix({ view, today, canAnswer, onAnswer }: GridProps) {
 										<span className="dates-calendar-day">{day}</span>
 										<span className="dates-calendar-weekday">{weekday}</span>
 									</span>
-									{best && <span className="dates-ribbon">★ Best</span>}
+									{best && <span className="dates-ribbon"><span aria-hidden="true">★ </span>Best</span>}
 									<span className="visually-hidden">{formatPollDateLong(option.date)}</span>
 									{(option.startTime || option.label) && <span className="dates-matrix-meta">{describeOptionTime(option)}</span>}
 									<OptionBadges option={option} today={today} chosen={chosen} />

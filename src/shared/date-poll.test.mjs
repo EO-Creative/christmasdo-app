@@ -57,11 +57,11 @@ test("tallies answers per option and ignores unknown options and values", () => 
 	assert.equal(tallies.has("z"), false);
 });
 
-test("three-state toggle cycles yes → maybe → no → yes", () => {
+test("the toggle cycles unanswered → yes → maybe → no → unanswered", () => {
 	assert.equal(nextDateAnswer(undefined), "yes");
 	assert.equal(nextDateAnswer("yes"), "maybe");
 	assert.equal(nextDateAnswer("maybe"), "no");
-	assert.equal(nextDateAnswer("no"), "yes");
+	assert.equal(nextDateAnswer("no"), undefined);
 	assert.equal(isDateAnswer("maybe"), true);
 	assert.equal(isDateAnswer("Yes"), false);
 	assert.equal(isDateAnswer(null), false);

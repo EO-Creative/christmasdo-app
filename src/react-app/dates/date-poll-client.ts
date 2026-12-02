@@ -1,7 +1,28 @@
 /** Small client-only helpers for the date poll UI. Pure logic lives in src/shared/date-poll.ts. */
 import type { DateAnswer, DateOptionInput } from "../../shared/date-poll.ts";
+import { getAdminToken } from "../lib/storage";
 
 export const datesPath = (partyId: string) => `/api/parties/${encodeURIComponent(partyId)}/dates`;
+
+/** optionId → answer, or null to clear it (the PUT /answers body). */
+export type PendingAnswers = Record<string, DateAnswer | null>;
+
+/**
+ * Fire-and-forget PUT of my answers that the browser completes even if the page is being hidden,
+ * closed or killed (`keepalive`). Sends the same identity headers as the party `api()` helper.
+ */
+export function putAnswersKeepalive(partyId: string, browserId: string, answers: PendingAnswers): void {
+	const headers: Record<string, string> = { "Content-Type": "application/json", "X-Browser-Id": browserId };
+	const adminToken = getAdminToken(partyId);
+	if (adminToken) headers["X-Party-Admin"] = adminToken;
+	try {
+		void fetch(`${datesPath(partyId)}/answers`, {
+			method: "PUT", headers, body: JSON.stringify({ answers }), keepalive: true,
+		}).catch(() => undefined);
+	} catch {
+		// Best effort only: the normal save path retries when the page is visible again.
+	}
+}
 
 export const answerSymbols: Record<DateAnswer, string> = { yes: "✓", maybe: "~", no: "✗" };
 export const answerLabels: Record<DateAnswer, string> = { yes: "Yes", maybe: "Maybe", no: "No" };

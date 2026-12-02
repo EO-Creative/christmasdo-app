@@ -11,14 +11,15 @@ interface AdminProps {
 	view: DatePollView;
 	/** Today's local date, YYYY-MM-DD. */
 	today: string;
-	onView: (view: DatePollView) => void;
+	/** Runs a request returning the fresh poll view and applies it (latest response wins). */
+	perform: (request: () => Promise<DatePollView>) => Promise<DatePollView>;
 }
 
 /** Monday-first weekday order for the quick-add checkboxes (values are 0 = Sunday … 6 = Saturday). */
 const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
 
 /** Organiser tools: add dates (single or quick-add), deadline, close/reopen, lock in, remove. */
-export function DatePollAdmin({ view, today, onView }: AdminProps) {
+export function DatePollAdmin({ view, today, perform }: AdminProps) {
 	const { partyId, api, refresh } = usePartyContext();
 	const [busy, setBusy] = useState("");
 	const [status, setStatus] = useState<{ tone: "success" | "error"; text: string }>();
@@ -29,7 +30,7 @@ export function DatePollAdmin({ view, today, onView }: AdminProps) {
 		setBusy(key);
 		setStatus(undefined);
 		try {
-			onView(await request());
+			await perform(request);
 			setStatus({ tone: "success", text: success });
 			return true;
 		} catch (caught) {
@@ -93,12 +94,14 @@ export function DatePollAdmin({ view, today, onView }: AdminProps) {
 			)}
 
 			<div className="dates-admin-row">
-				<DeadlineForm view={view} disabled={busy !== ""} onSave={setDeadline} />
+				{/* Keyed by the server deadline so the input resyncs whenever it changes (here or elsewhere). */}
+				<DeadlineForm key={view.poll.deadline ?? "none"} view={view} disabled={busy !== ""} onSave={setDeadline} />
 				<div className="dates-admin-close">
 					<h3>Poll status</h3>
 					<p className="field-hint">{view.poll.status === "open"
 						? "Close the poll to freeze everyone’s answers."
-						: view.poll.chosenOptionId ? "Reopening unlocks the date (the party date stays until you lock in again)." : "The poll is closed."}</p>
+						: view.poll.chosenOptionId ? "Reopening unlocks the date (the party date stays until you lock in again)." : "The poll is closed."}
+						{view.poll.status === "closed" && view.poll.deadline !== null && view.poll.deadline <= Date.now() && " Its deadline has passed, so reopening removes it."}</p>
 					<button type="button" className="btn btn-secondary btn-sm" disabled={busy !== ""}
 						onClick={() => void setPollStatus(view.poll.status === "open" ? "closed" : "open")}>
 						{view.poll.status === "open" ? "Close the poll" : "Reopen the poll"}
@@ -316,7 +319,7 @@ function RankedOptions({ view, today, busy, onLock, onRemove }: {
 					return (
 						<li key={option.id} className={chosen ? "is-chosen" : option.best ? "is-best" : undefined}>
 							<div className="dates-ranked-info">
-								<span className="dates-ranked-rank" aria-label={`Rank ${option.rank}`}>{option.rank}</span>
+								<span className="dates-ranked-rank"><span className="visually-hidden">Rank </span>{option.rank}</span>
 								<span>
 									<strong>{formatPollDate(option.date)}</strong>
 									{describeOptionTime(option) && <span className="dates-ranked-meta"> · {describeOptionTime(option)}</span>}
@@ -332,7 +335,7 @@ function RankedOptions({ view, today, busy, onLock, onRemove }: {
 									<div className="cluster">
 										<button type="button" className="btn btn-festive btn-sm" disabled={busy !== ""} autoFocus
 											onClick={() => { void onLock(option).then(() => setConfirming("")); }}>
-											{busy === `lock:${option.id}` ? "Locking in…" : "Yes, lock it in 🎉"}
+											{busy === `lock:${option.id}` ? "Locking in…" : <>Yes, lock it in <span aria-hidden="true">🎉</span></>}
 										</button>
 										<button type="button" className="btn btn-ghost btn-sm" onClick={() => setConfirming("")}>Cancel</button>
 									</div>

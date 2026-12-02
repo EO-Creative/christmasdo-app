@@ -297,3 +297,75 @@ test("deleting a party or a member cascades through the poll", async () => {
 		assert.equal(DB.sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n, 0, table);
 	}
 });
+
+/** Wraps a test D1 so `hook()` runs (synchronously, on the raw database) just before the next batch. */
+function beforeNextBatch(DB, hook) {
+	const batch = DB.batch.bind(DB);
+	DB.batch = (statements) => {
+		DB.batch = batch;
+		hook();
+		return batch(statements);
+	};
+}
+
+test("an option deleted while answers are being saved gives a friendly 404, not a 500", async () => {
+	const { DB, admin, guest } = await setup();
+	const { data: view } = await admin("POST", "/options", { date: "2026-12-11" });
+	const optionId = view.options[0].id;
+	beforeNextBatch(DB, () => DB.sqlite.prepare("DELETE FROM date_options WHERE id = ?").run(optionId));
+	const response = await guest("PUT", "/answers", { answers: { [optionId]: "yes" } });
+	assert.equal(response.status, 404, response.text);
+	assert.match(response.data.error, /no longer in the poll/);
+});
+
+test("an option deleted while locking in gives a 404 and changes nothing", async () => {
+	const { DB, party, admin } = await setup();
+	const { data: view } = await admin("POST", "/options", { date: "2026-12-11" });
+	const optionId = view.options[0].id;
+	beforeNextBatch(DB, () => DB.sqlite.prepare("DELETE FROM date_options WHERE id = ?").run(optionId));
+	assert.equal((await admin("POST", "/lock", { optionId })).status, 404);
+	assert.equal(DB.sqlite.prepare("SELECT event_date FROM parties WHERE id = ?").get(party.id).event_date, null);
+	assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM date_polls").get().n, 0, "batch rolled back");
+});
+
+test("the 30-date cap is enforced in SQL, all or nothing, even if the pre-check is raced", async () => {
+	const { DB, party, admin } = await setup();
+	assert.equal((await admin("POST", "/options", { dates: Array.from({ length: 27 }, (_, i) => `2027-01-${String(i + 1).padStart(2, "0")}`) })).status, 201);
+	// Another request sneaks in two dates between the pre-check and the insert.
+	const realPrepare = DB.prepare.bind(DB);
+	DB.prepare = (sql) => {
+		if (sql.includes("json_each")) {
+			DB.prepare = realPrepare;
+			for (const day of ["28", "29"]) {
+				DB.sqlite.prepare("INSERT INTO date_options (id, party_id, date, start_time, label, created_at) VALUES (?, ?, ?, NULL, NULL, 1)")
+					.run(crypto.randomUUID(), party.id, `2027-01-${day}`);
+			}
+		}
+		return realPrepare(sql);
+	};
+	const response = await admin("POST", "/options", { dates: ["2027-02-01", "2027-02-02"] });
+	assert.equal(response.status, 409, response.text);
+	assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM date_options").get().n, 29, "neither date was inserted");
+	assert.equal((await admin("GET", "")).data.options.length, 29, "every option is returned, no silent LIMIT");
+});
+
+test("settings writes only touch the columns they change; reopening drops a passed deadline", async () => {
+	const { DB, party, admin, guest } = await setup();
+	const { data: view } = await admin("POST", "/options", { date: "2026-12-11" });
+	const optionId = view.options[0].id;
+	await admin("POST", "/lock", { optionId });
+	const deadline = Date.now() + 86_400_000;
+	const withDeadline = await admin("PATCH", "", { deadline });
+	assert.equal(withDeadline.data.poll.status, "closed", "setting a deadline leaves status alone");
+	assert.equal(withDeadline.data.poll.chosenOptionId, optionId, "and the locked-in choice");
+
+	// A future deadline survives reopening.
+	assert.equal((await admin("PATCH", "", { status: "open" })).data.poll.deadline, deadline);
+
+	// A passed deadline is cleared on reopen so people can answer again.
+	DB.sqlite.prepare("UPDATE date_polls SET status = 'closed', deadline = ? WHERE party_id = ?").run(Date.now() - 1000, party.id);
+	const reopened = await admin("PATCH", "", { status: "open" });
+	assert.equal(reopened.data.poll.deadline, null);
+	assert.equal(reopened.data.poll.acceptingAnswers, true);
+	assert.equal((await guest("PUT", "/answers", { answers: { [optionId]: "maybe" } })).status, 200);
+});
