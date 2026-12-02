@@ -172,7 +172,7 @@ test("phase changes are organiser-only and need at least one award", async () =>
 	assert.equal((await organiser("PUT", "/phase", { phase: "voting", extra: true })).status, 400);
 
 	await addCategory(asAlice, "Best jumper");
-	for (const phase of ["voting", "revealed", "voting", "setup"]) {
+	for (const phase of ["voting", "setup", "voting", "revealed"]) {
 		const response = await organiser("PUT", "/phase", { phase });
 		assert.equal(response.status, 200, response.text);
 		assert.equal(response.data.awards.phase, phase);
@@ -252,14 +252,57 @@ test("revealing shows winners with counts (joint winners on ties) and never indi
 
 	assert.equal((await asAlice("PUT", `/categories/${jumper.id}/vote`, { nomineeId: olivia.id })).status, 409, "voting closed");
 
-	// A winner who leaves the party drops out of the results (their own votes go with them too).
-	const left = await call(DB, "DELETE", `/api/parties/${party.id}/members/${bob.id}`, { browserId: bobBrowser });
-	assert.equal(left.status, 200, left.text);
-	const after = (await asAlice("GET", "/")).data.awards.categories.find((category) => category.id === jumper.id);
-	assert.equal(after.myVote, null);
-	assert.deepEqual(after.result, { totalVotes: 0, winners: [] }, "both votes were for Bob; Bob's own vote left with him");
-	const teaAfter = (await asAlice("GET", "/")).data.awards.categories.find((category) => category.id === tea.id);
-	assert.deepEqual(teaAfter.result, { totalVotes: 1, winners: [{ memberId: olivia.id, name: "Olivia", votes: 1 }] });
+	// Results are frozen at the reveal: people leaving afterwards change nothing (and so reveal nothing).
+	const before = (await asAlice("GET", "/")).data.awards.categories.map((category) => category.result);
+	for (const [memberId, browserId] of [[bob.id, bobBrowser]]) {
+		const left = await call(DB, "DELETE", `/api/parties/${party.id}/members/${memberId}`, { browserId });
+		assert.equal(left.status, 200, left.text);
+	}
+	const after = (await asAlice("GET", "/")).data.awards.categories;
+	assert.deepEqual(after.map((category) => category.result), before);
+	assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM award_results").get().n, 3);
+
+	// If the snapshot write was ever interrupted, the next read freezes the missing results once.
+	DB.sqlite.prepare("DELETE FROM award_results WHERE category_id = ?").run(quiet.id);
+	const healed = (await asAlice("GET", "/")).data.awards.categories.find((category) => category.id === quiet.id);
+	assert.deepEqual(healed.result, { totalVotes: 0, winners: [] });
+	assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM award_results").get().n, 3);
+});
+
+test("revealing is final and going back to setup clears votes", async () => {
+	const { DB, asAlice, asBob, organiser, bob, alice } = await setup();
+	const award = await addCategory(asAlice, "Best jumper");
+	assert.match((await organiser("PUT", "/phase", { phase: "revealed" })).data.error, /Open the voting/);
+
+	await organiser("PUT", "/phase", { phase: "voting" });
+	await asAlice("PUT", `/categories/${award.id}/vote`, { nomineeId: bob.id });
+	await asBob("PUT", `/categories/${award.id}/vote`, { nomineeId: alice.id });
+	const back = await organiser("PUT", "/phase", { phase: "setup" });
+	assert.equal(back.status, 200, back.text);
+	assert.equal(back.data.awards.categories[0].voterCount, 0);
+	assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM award_votes").get().n, 0, "votes cleared on back-to-setup");
+
+	await organiser("PUT", "/phase", { phase: "voting" });
+	const starter = await organiser("POST", "/starter-pack");
+	assert.equal(starter.status, 409);
+	assert.match(starter.data.error, /set up/);
+	await asAlice("PUT", `/categories/${award.id}/vote`, { nomineeId: bob.id });
+	assert.equal((await organiser("PUT", "/phase", { phase: "voting" })).status, 200, "same phase is a no-op");
+	assert.equal((await organiser("PUT", "/phase", { phase: "revealed" })).status, 200);
+	assert.equal((await organiser("PUT", "/phase", { phase: "revealed" })).status, 200, "same phase is a no-op");
+	for (const phase of ["voting", "setup"]) {
+		const response = await organiser("PUT", "/phase", { phase });
+		assert.equal(response.status, 409, phase);
+		assert.match(response.data.error, /final/);
+	}
+	assert.equal((await asAlice("GET", "/")).data.awards.categories[0].result.winners[0].name, "Bob");
+});
+
+test("titles are unique per party at the database level too", async () => {
+	const { DB, asAlice, party } = await setup();
+	await addCategory(asAlice, "Best jumper");
+	assert.throws(() => DB.sqlite.prepare(`INSERT INTO award_categories (id, party_id, title, emoji, position, created_at)
+		VALUES ('x', ?, 'BEST JUMPER', '🏆', 9, 1)`).run(party.id), /UNIQUE/);
 });
 
 test("the organiser can reorder awards for the reveal", async () => {

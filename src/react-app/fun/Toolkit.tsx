@@ -60,8 +60,8 @@ function CrackerJokes() {
 				</p>
 			</div>
 			<div className="cluster">
-				<button type="button" className="btn btn-festive" onClick={() => setRevealed(true)} disabled={revealed} aria-expanded={revealed}>
-					Reveal punchline
+				<button type="button" className="btn btn-festive" onClick={() => setRevealed((value) => !value)}>
+					{revealed ? "Hide punchline" : "Reveal punchline"}
 				</button>
 				<button type="button" className="btn btn-secondary" onClick={() => { next(); setRevealed(false); }}>
 					<span aria-hidden="true">🧨</span> Pull another cracker
@@ -145,13 +145,14 @@ function RoundPicker() {
 	return (
 		<section className="card fun-tool fun-picker" aria-labelledby="fun-picker-heading">
 			<div className="card-header">
-				<h2 id="fun-picker-heading"><span aria-hidden="true">🍻</span> Who’s buying the next round?</h2>
+				<h2 id="fun-picker-heading"><span aria-hidden="true">🎲</span> Who goes next?</h2>
 			</div>
+			<p className="card-lead fun-picker-lead">Let fate choose who picks the next song, starts the quiz or pulls the next cracker.</p>
 			<div className={spinning ? "fun-picker-window fun-picker-spinning" : winner ? "fun-picker-window fun-picker-done" : "fun-picker-window"} aria-hidden="true">
 				<span>{display ?? "?"}</span>
 			</div>
 			<p className="fun-picker-result" role="status" aria-live="polite">
-				{winner ? <>It’s <strong>{winner.name}</strong>{winner.id === me?.id ? " (that’s you!)" : ""}. Cheers! <span aria-hidden="true">🥂</span></> : spinning ? "Spinning…" : ""}
+				{winner ? <>It’s <strong>{winner.name}</strong>{winner.id === me?.id ? " (that’s you!)" : ""}. Over to you! <span aria-hidden="true">🎉</span></> : spinning ? "Spinning…" : ""}
 			</p>
 			<button type="button" className="btn btn-festive btn-block" onClick={spin} disabled={spinning || pool.length === 0}>
 				{spinning ? "Spinning…" : winner ? "Spin again" : "Spin the wheel"}

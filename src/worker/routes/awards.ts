@@ -7,20 +7,22 @@
  *   DELETE /categories/:categoryId         remove (organiser or the person who added it, setup phase)
  *   POST   /starter-pack                   add the starter categories that are missing (organiser, setup)
  *   PUT    /order                          reorder categories for the reveal (organiser)
- *   PUT    /phase                          move between setup / voting / revealed (organiser)
+ *   PUT    /phase                          setup -> voting, voting -> setup (clears votes), voting -> revealed (organiser)
  *   PUT    /categories/:categoryId/vote    cast or change my vote (member, voting phase)
  *   DELETE /categories/:categoryId/vote    withdraw my vote (member, voting phase)
  *
  * Votes are secret. Responses only ever include the caller's own vote and the number of voters per
- * category; once revealed, each category's winners (joint winners on a tie) with their vote counts.
- * Every mutation responds with the full state, `{ awards }`, exactly like GET.
+ * category. Revealing is final: winners are tallied once, frozen into `award_results` and served from
+ * there, so nobody (not even the organiser) can peek and reopen voting, and later membership changes
+ * cannot alter results. Every phase rule is enforced inside the write itself (conditional SQL), so
+ * concurrent requests cannot slip past a check. Every mutation responds with the full state.
  */
 import { Hono, type Context } from "hono";
 import type { AppEnv } from "../types.ts";
 import { apiError, noStore, readJsonObject, rejectUnknownKeys, requireDb } from "../lib/http.ts";
 import { getMember, isAdmin, requireAdmin, requireMember, requireParty } from "../lib/party-auth.ts";
-import { MAX_PARTY_MEMBERS, type PartyMemberRow, type PartyRow } from "../lib/parties.ts";
-import { isValidUuid, optionalText, requiredText } from "../lib/validation.ts";
+import type { PartyMemberRow, PartyRow } from "../lib/parties.ts";
+import { isRecord, isValidUuid, optionalText, requiredText } from "../lib/validation.ts";
 import {
 	AWARD_DESCRIPTION_MAX, AWARD_TITLE_MAX, DEFAULT_AWARD_EMOJI, MAX_AWARD_CATEGORIES, STARTER_AWARDS,
 	isAwardsPhase, isValidAwardEmoji, tallyAwards, type AwardsPhase,
@@ -47,6 +49,11 @@ export interface AwardWinnerDto {
 	votes: number;
 }
 
+export interface AwardResultDto {
+	winners: AwardWinnerDto[];
+	totalVotes: number;
+}
+
 export interface AwardCategoryDto {
 	id: string;
 	title: string;
@@ -59,7 +66,7 @@ export interface AwardCategoryDto {
 	/** The caller's nominee in this category, or null. */
 	myVote: string | null;
 	/** Only once the awards are revealed. */
-	result: { winners: AwardWinnerDto[]; totalVotes: number } | null;
+	result: AwardResultDto | null;
 }
 
 export interface AwardsStateDto {
@@ -70,17 +77,79 @@ export interface AwardsStateDto {
 
 const partyIdOf = (c: AwardsContext): string => c.req.param("partyId") ?? "";
 
+/** SQL fragment: true while the party's awards are in `phase` (a missing row means setup). Binds party id. */
+const inPhase = (phase: AwardsPhase) => phase === "setup"
+	? "NOT EXISTS (SELECT 1 FROM awards_state WHERE party_id = ? AND phase <> 'setup')"
+	: `EXISTS (SELECT 1 FROM awards_state WHERE party_id = ? AND phase = '${phase}')`;
+
+const setupOnly = "Awards can only be changed while they are being set up.";
+const votingClosed = "Voting is not open right now.";
+const duplicateTitle = "There is already an award with that title.";
+
 async function loadPhase(db: D1Database, partyId: string): Promise<AwardsPhase> {
 	const phase = await db.prepare("SELECT phase FROM awards_state WHERE party_id = ?").bind(partyId).first<string>("phase");
 	return isAwardsPhase(phase) ? phase : "setup";
 }
 
+function isUniqueViolation(error: unknown): boolean {
+	return error instanceof Error && /UNIQUE constraint failed/i.test(error.message);
+}
+
+function parseWinners(json: string): AwardWinnerDto[] {
+	try {
+		const value: unknown = JSON.parse(json);
+		if (!Array.isArray(value)) return [];
+		return value.filter(isRecord).flatMap((winner) => typeof winner.memberId === "string" && typeof winner.name === "string" && typeof winner.votes === "number"
+			? [{ memberId: winner.memberId, name: winner.name, votes: winner.votes }]
+			: []);
+	} catch {
+		return [];
+	}
+}
+
+/**
+ * Tallies the current votes for any of the party's categories that have no frozen result yet and
+ * stores them (INSERT OR IGNORE, so a result is written once and never changes). Called right after
+ * the reveal, and again on reads in case that first write was interrupted.
+ */
+async function freezeResults(db: D1Database, partyId: string, categoryIds: readonly string[]): Promise<void> {
+	if (categoryIds.length === 0) return;
+	const [votes, members] = await Promise.all([
+		db.prepare(`SELECT v.category_id AS categoryId, v.nominee_member_id AS nomineeId FROM award_votes v
+			JOIN award_categories c ON c.id = v.category_id WHERE c.party_id = ?`)
+			.bind(partyId).all<{ categoryId: string; nomineeId: string }>(),
+		db.prepare("SELECT id, name FROM party_members WHERE party_id = ? ORDER BY created_at ASC, rowid ASC")
+			.bind(partyId).all<Pick<PartyMemberRow, "id" | "name">>(),
+	]);
+	const names = new Map(members.results.map((member) => [member.id, member.name]));
+	const tallies = tallyAwards(categoryIds, votes.results, members.results.map((member) => member.id));
+	const now = Date.now();
+	await db.batch([...tallies].map(([categoryId, tally]) => db.prepare(`
+		INSERT OR IGNORE INTO award_results (category_id, party_id, winners, total_votes, created_at) VALUES (?, ?, ?, ?, ?)
+	`).bind(categoryId, partyId, JSON.stringify(tally.winners.map((winner) => ({
+		memberId: winner.nomineeId, name: names.get(winner.nomineeId) ?? "", votes: winner.votes,
+	}))), tally.totalVotes, now)));
+}
+
+async function loadResults(db: D1Database, partyId: string, categoryIds: readonly string[]): Promise<Map<string, AwardResultDto>> {
+	const read = async () => (await db.prepare("SELECT category_id, winners, total_votes FROM award_results WHERE party_id = ?")
+		.bind(partyId).all<{ category_id: string; winners: string; total_votes: number }>()).results;
+	let rows = await read();
+	const missing = categoryIds.filter((id) => !rows.some((row) => row.category_id === id));
+	if (missing.length > 0) {
+		await freezeResults(db, partyId, missing);
+		rows = await read();
+	}
+	return new Map(rows.map((row) => [row.category_id, { winners: parseWinners(row.winners), totalVotes: Number(row.total_votes) }]));
+}
+
 async function loadState(db: D1Database, partyId: string, memberId: string | null): Promise<AwardsStateDto> {
+	// No LIMITs: categories are capped on insert, so every row is always returned.
 	const [phase, categories, counts, mine] = await Promise.all([
 		loadPhase(db, partyId),
 		db.prepare(`SELECT id, party_id, title, description, emoji, position, created_by_member_id, created_at
-			FROM award_categories WHERE party_id = ? ORDER BY position ASC, created_at ASC, id ASC LIMIT ?`)
-			.bind(partyId, MAX_AWARD_CATEGORIES).all<CategoryRow>(),
+			FROM award_categories WHERE party_id = ? ORDER BY position ASC, created_at ASC, id ASC`)
+			.bind(partyId).all<CategoryRow>(),
 		db.prepare(`SELECT v.category_id AS categoryId, COUNT(*) AS voters FROM award_votes v
 			JOIN award_categories c ON c.id = v.category_id WHERE c.party_id = ? GROUP BY v.category_id`)
 			.bind(partyId).all<{ categoryId: string; voters: number }>(),
@@ -92,23 +161,7 @@ async function loadState(db: D1Database, partyId: string, memberId: string | nul
 	]);
 	const voterCounts = new Map(counts.results.map((row) => [row.categoryId, Number(row.voters)]));
 	const myVotes = new Map(mine.results.map((row) => [row.categoryId, row.nomineeId]));
-
-	let results: Map<string, AwardCategoryDto["result"]> | undefined;
-	if (phase === "revealed") {
-		const [votes, members] = await Promise.all([
-			db.prepare(`SELECT v.category_id AS categoryId, v.nominee_member_id AS nomineeId FROM award_votes v
-				JOIN award_categories c ON c.id = v.category_id WHERE c.party_id = ?`)
-				.bind(partyId).all<{ categoryId: string; nomineeId: string }>(),
-			db.prepare("SELECT id, name FROM party_members WHERE party_id = ? ORDER BY created_at ASC, id ASC LIMIT ?")
-				.bind(partyId, MAX_PARTY_MEMBERS).all<Pick<PartyMemberRow, "id" | "name">>(),
-		]);
-		const names = new Map(members.results.map((member) => [member.id, member.name]));
-		const tallies = tallyAwards(categories.results.map((row) => row.id), votes.results, members.results.map((member) => member.id));
-		results = new Map([...tallies].map(([categoryId, tally]) => [categoryId, {
-			totalVotes: tally.totalVotes,
-			winners: tally.winners.map((winner) => ({ memberId: winner.nomineeId, name: names.get(winner.nomineeId) ?? "", votes: winner.votes })),
-		}]));
-	}
+	const results = phase === "revealed" ? await loadResults(db, partyId, categories.results.map((row) => row.id)) : undefined;
 
 	return {
 		phase,
@@ -135,12 +188,6 @@ async function respondWithState(c: AwardsContext, partyId: string, status: 200 |
 	return c.json({ awards }, status);
 }
 
-function requirePhase(phase: AwardsPhase, expected: AwardsPhase, message: string): void {
-	if (phase !== expected) throw apiError(409, message);
-}
-
-const setupOnly = "Categories can only be changed while the awards are being set up.";
-
 function parseEmoji(value: unknown): string {
 	if (value === undefined || value === null || value === "") return DEFAULT_AWARD_EMOJI;
 	if (!isValidAwardEmoji(value)) throw apiError(400, "Choose a single emoji for the award.");
@@ -149,12 +196,6 @@ function parseEmoji(value: unknown): string {
 
 const parseTitle = (value: unknown) => requiredText(value, "Award title", { max: AWARD_TITLE_MAX });
 const parseDescription = (value: unknown) => optionalText(value, "Description", { max: AWARD_DESCRIPTION_MAX });
-
-async function assertUniqueTitle(db: D1Database, partyId: string, title: string, exceptId?: string): Promise<void> {
-	const clash = await db.prepare("SELECT id FROM award_categories WHERE party_id = ? AND lower(title) = lower(?) AND id <> ?")
-		.bind(partyId, title, exceptId ?? "").first();
-	if (clash) throw apiError(409, "There is already an award with that title.");
-}
 
 function requireCategoryId(c: AwardsContext): string {
 	const categoryId = c.req.param("categoryId");
@@ -177,6 +218,18 @@ async function requireCategoryEditor(c: AwardsContext, party: PartyRow, category
 	if (category.created_by_member_id !== member.id) throw apiError(403, "Only the organiser or the person who suggested this award can change it.");
 }
 
+/** Conditional insert of one category at the end of the list: setup phase, under the cap, title unused. */
+function insertCategory(db: D1Database, partyId: string, award: { title: string; description: string | null; emoji: string }, memberId: string | null, now: number) {
+	return db.prepare(`
+		INSERT INTO award_categories (id, party_id, title, description, emoji, position, created_by_member_id, created_at)
+		SELECT ?, ?, ?, ?, ?, COALESCE((SELECT MAX(position) + 1 FROM award_categories WHERE party_id = ?), 0), ?, ?
+		WHERE (SELECT COUNT(*) FROM award_categories WHERE party_id = ?) < ?
+			AND NOT EXISTS (SELECT 1 FROM award_categories WHERE party_id = ? AND lower(title) = lower(?))
+			AND ${inPhase("setup")}
+	`).bind(crypto.randomUUID(), partyId, award.title, award.description, award.emoji, partyId, memberId, now,
+		partyId, MAX_AWARD_CATEGORIES, partyId, award.title, partyId);
+}
+
 awardRoutes.get("/", async (c) => {
 	const member = await requireMember(c, partyIdOf(c));
 	const awards = await loadState(requireDb(c), member.party_id, member.id);
@@ -189,21 +242,21 @@ awardRoutes.post("/categories", async (c) => {
 	const member = await requireMember(c, partyIdOf(c));
 	const body = await readJsonObject(c, { maxBytes: 4096 });
 	rejectUnknownKeys(body, ["title", "description", "emoji"]);
-	const title = parseTitle(body.title);
-	const description = parseDescription(body.description);
-	const emoji = parseEmoji(body.emoji);
-	requirePhase(await loadPhase(db, member.party_id), "setup", setupOnly);
-	await assertUniqueTitle(db, member.party_id, title);
+	const award = { title: parseTitle(body.title), description: parseDescription(body.description), emoji: parseEmoji(body.emoji) };
 
-	// Insert at the end, respecting the per-party cap, in one statement.
-	const inserted = await db.prepare(`
-		INSERT INTO award_categories (id, party_id, title, description, emoji, position, created_by_member_id, created_at)
-		SELECT ?, ?, ?, ?, ?, COALESCE((SELECT MAX(position) + 1 FROM award_categories WHERE party_id = ?), 0), ?, ?
-		WHERE (SELECT COUNT(*) FROM award_categories WHERE party_id = ?) < ?
-		RETURNING id
-	`).bind(crypto.randomUUID(), member.party_id, title, description, emoji, member.party_id, member.id, Date.now(),
-		member.party_id, MAX_AWARD_CATEGORIES).first();
-	if (!inserted) throw apiError(409, `You can have up to ${MAX_AWARD_CATEGORIES} awards.`);
+	let changes = 0;
+	try {
+		changes = (await insertCategory(db, member.party_id, award, member.id, Date.now()).run()).meta.changes;
+	} catch (error) {
+		if (isUniqueViolation(error)) throw apiError(409, duplicateTitle);
+		throw error;
+	}
+	if (changes === 0) {
+		// Nothing written: explain which condition failed.
+		if ((await loadPhase(db, member.party_id)) !== "setup") throw apiError(409, setupOnly);
+		const clash = await db.prepare("SELECT 1 FROM award_categories WHERE party_id = ? AND lower(title) = lower(?)").bind(member.party_id, award.title).first();
+		throw apiError(409, clash ? duplicateTitle : `You can have up to ${MAX_AWARD_CATEGORIES} awards.`);
+	}
 	return respondWithState(c, member.party_id, 201);
 });
 
@@ -213,18 +266,23 @@ awardRoutes.patch("/categories/:categoryId", async (c) => {
 	const categoryId = requireCategoryId(c);
 	const body = await readJsonObject(c, { maxBytes: 4096 });
 	rejectUnknownKeys(body, ["title", "description", "emoji"]);
+	if (body.title === undefined && body.description === undefined && body.emoji === undefined) throw apiError(400, "Nothing to update.");
 	const category = await requireCategory(db, party.id, categoryId);
 	await requireCategoryEditor(c, party, category);
-	requirePhase(await loadPhase(db, party.id), "setup", setupOnly);
 
 	const title = body.title !== undefined ? parseTitle(body.title) : category.title;
 	const description = body.description !== undefined ? parseDescription(body.description) : category.description;
 	const emoji = body.emoji !== undefined ? parseEmoji(body.emoji) : category.emoji;
-	if (body.title === undefined && body.description === undefined && body.emoji === undefined) throw apiError(400, "Nothing to update.");
-	if (title.toLowerCase() !== category.title.toLowerCase()) await assertUniqueTitle(db, party.id, title, category.id);
-
-	await db.prepare("UPDATE award_categories SET title = ?, description = ?, emoji = ? WHERE id = ? AND party_id = ?")
-		.bind(title, description, emoji, category.id, party.id).run();
+	let changes = 0;
+	try {
+		changes = (await db.prepare(`UPDATE award_categories SET title = ?, description = ?, emoji = ?
+			WHERE id = ? AND party_id = ? AND ${inPhase("setup")}`)
+			.bind(title, description, emoji, category.id, party.id, party.id).run()).meta.changes;
+	} catch (error) {
+		if (isUniqueViolation(error)) throw apiError(409, duplicateTitle);
+		throw error;
+	}
+	if (changes === 0) throw apiError(409, setupOnly);
 	return respondWithState(c, party.id);
 });
 
@@ -233,30 +291,32 @@ awardRoutes.delete("/categories/:categoryId", async (c) => {
 	const party = await requireParty(c, partyIdOf(c));
 	const category = await requireCategory(db, party.id, requireCategoryId(c));
 	await requireCategoryEditor(c, party, category);
-	requirePhase(await loadPhase(db, party.id), "setup", setupOnly);
-	await db.prepare("DELETE FROM award_categories WHERE id = ? AND party_id = ?").bind(category.id, party.id).run();
+	const { meta } = await db.prepare(`DELETE FROM award_categories WHERE id = ? AND party_id = ? AND ${inPhase("setup")}`)
+		.bind(category.id, party.id, party.id).run();
+	if (meta.changes === 0) throw apiError(409, setupOnly);
 	return respondWithState(c, party.id);
 });
 
 awardRoutes.post("/starter-pack", async (c) => {
 	const db = requireDb(c);
 	const party = await requireAdmin(c, partyIdOf(c));
-	requirePhase(await loadPhase(db, party.id), "setup", setupOnly);
-	const { results } = await db.prepare("SELECT title, position FROM award_categories WHERE party_id = ?")
-		.bind(party.id).all<Pick<CategoryRow, "title" | "position">>();
-	const existing = new Set(results.map((row) => row.title.toLowerCase()));
-	const room = MAX_AWARD_CATEGORIES - results.length;
-	const toAdd = STARTER_AWARDS.filter((award) => !existing.has(award.title.toLowerCase())).slice(0, Math.max(0, room));
-	if (toAdd.length === 0) {
-		throw apiError(409, room <= 0 ? `You already have ${MAX_AWARD_CATEGORIES} awards.` : "Every starter award is already on the list.");
-	}
 	const organiser = await getMember(c, party.id);
-	const start = results.reduce((max, row) => Math.max(max, row.position + 1), 0);
 	const now = Date.now();
-	await db.batch(toAdd.map((award, index) => db.prepare(`
-		INSERT INTO award_categories (id, party_id, title, description, emoji, position, created_by_member_id, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-	`).bind(crypto.randomUUID(), party.id, award.title, award.description, award.emoji, start + index, organiser?.id ?? null, now + index)));
+	// One conditional insert per starter award, applied in order in one transaction: each skips itself
+	// when the title exists, the cap is reached or the phase is no longer setup.
+	let added = 0;
+	try {
+		const results = await db.batch(STARTER_AWARDS.map((award, index) => insertCategory(db, party.id, award, organiser?.id ?? null, now + index)));
+		added = results.reduce((total, result) => total + result.meta.changes, 0);
+	} catch (error) {
+		if (isUniqueViolation(error)) throw apiError(409, "The awards changed meanwhile. Please try again.");
+		throw error;
+	}
+	if (added === 0) {
+		if ((await loadPhase(db, party.id)) !== "setup") throw apiError(409, setupOnly);
+		const count = await db.prepare("SELECT COUNT(*) AS n FROM award_categories WHERE party_id = ?").bind(party.id).first<number>("n");
+		throw apiError(409, (count ?? 0) >= MAX_AWARD_CATEGORIES ? `You already have ${MAX_AWARD_CATEGORIES} awards.` : "Every starter award is already on the list.");
+	}
 	return respondWithState(c, party.id, 201);
 });
 
@@ -289,14 +349,44 @@ awardRoutes.put("/phase", async (c) => {
 	const body = await readJsonObject(c, { maxBytes: 1024 });
 	rejectUnknownKeys(body, ["phase"]);
 	if (!isAwardsPhase(body.phase)) throw apiError(400, "Phase must be setup, voting or revealed.");
-	const phase = body.phase;
-	if (phase !== "setup") {
-		const count = await db.prepare("SELECT COUNT(*) AS n FROM award_categories WHERE party_id = ?").bind(party.id).first<number>("n");
-		if (!count) throw apiError(409, "Add at least one award before opening the voting.");
+	const target = body.phase;
+	const current = await loadPhase(db, party.id);
+	if (target === current) return respondWithState(c, party.id);
+	if (current === "revealed") throw apiError(409, "The winners have been revealed, so the awards are final.");
+	if (current === "setup" && target === "revealed") throw apiError(409, "Open the voting before revealing the winners.");
+
+	const now = Date.now();
+	const ensureRow = db.prepare("INSERT OR IGNORE INTO awards_state (party_id, phase, updated_at) VALUES (?, 'setup', ?)").bind(party.id, now);
+	let changes: number;
+	if (target === "voting") {
+		const results = await db.batch([
+			ensureRow,
+			db.prepare(`UPDATE awards_state SET phase = 'voting', updated_at = ? WHERE party_id = ? AND phase = 'setup'
+				AND EXISTS (SELECT 1 FROM award_categories WHERE party_id = ?)`).bind(now, party.id, party.id),
+		]);
+		changes = results[1].meta.changes;
+		if (changes === 0) {
+			const count = await db.prepare("SELECT COUNT(*) AS n FROM award_categories WHERE party_id = ?").bind(party.id).first<number>("n");
+			if (!count) throw apiError(409, "Add at least one award before opening the voting.");
+		}
+	} else if (target === "setup") {
+		// Back to setup clears every vote: awards may be renamed or replaced, so old votes would mislead.
+		const results = await db.batch([
+			db.prepare("UPDATE awards_state SET phase = 'setup', updated_at = ? WHERE party_id = ? AND phase = 'voting'").bind(now, party.id),
+			db.prepare(`DELETE FROM award_votes WHERE category_id IN (SELECT id FROM award_categories WHERE party_id = ?)
+				AND ${inPhase("setup")}`).bind(party.id, party.id),
+		]);
+		changes = results[0].meta.changes;
+	} else {
+		// Close voting first (no vote can be written after this), then freeze the results.
+		changes = (await db.prepare("UPDATE awards_state SET phase = 'revealed', updated_at = ? WHERE party_id = ? AND phase = 'voting'")
+			.bind(now, party.id).run()).meta.changes;
+		if (changes > 0) {
+			const { results } = await db.prepare("SELECT id FROM award_categories WHERE party_id = ?").bind(party.id).all<{ id: string }>();
+			await freezeResults(db, party.id, results.map((row) => row.id));
+		}
 	}
-	await db.prepare(`INSERT INTO awards_state (party_id, phase, updated_at) VALUES (?, ?, ?)
-		ON CONFLICT (party_id) DO UPDATE SET phase = excluded.phase, updated_at = excluded.updated_at`)
-		.bind(party.id, phase, Date.now()).run();
+	if (changes === 0) throw apiError(409, "The awards changed meanwhile. Refresh and try again.");
 	return respondWithState(c, party.id);
 });
 
@@ -308,17 +398,20 @@ awardRoutes.put("/categories/:categoryId/vote", async (c) => {
 	rejectUnknownKeys(body, ["nomineeId"]);
 	if (!isValidUuid(body.nomineeId)) throw apiError(400, "Choose who to vote for.");
 	const nomineeId = body.nomineeId.toLowerCase();
-	const category = await requireCategory(db, member.party_id, categoryId);
-	requirePhase(await loadPhase(db, member.party_id), "voting", "Voting is not open right now.");
 	if (nomineeId === member.id) throw apiError(400, "Nice try! You can’t vote for yourself.");
-	const nominee = await db.prepare("SELECT id FROM party_members WHERE id = ? AND party_id = ?").bind(nomineeId, member.party_id).first();
-	if (!nominee) throw apiError(404, "That person is not part of this party.");
+	const category = await requireCategory(db, member.party_id, categoryId);
 
 	const now = Date.now();
-	await db.prepare(`INSERT INTO award_votes (category_id, voter_member_id, nominee_member_id, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?)
+	// Written only while voting is open and the nominee belongs to this party (checked in the same statement).
+	const { meta } = await db.prepare(`INSERT INTO award_votes (category_id, voter_member_id, nominee_member_id, created_at, updated_at)
+		SELECT ?, ?, ?, ?, ?
+		WHERE EXISTS (SELECT 1 FROM party_members WHERE id = ? AND party_id = ?) AND ${inPhase("voting")}
 		ON CONFLICT (category_id, voter_member_id) DO UPDATE SET nominee_member_id = excluded.nominee_member_id, updated_at = excluded.updated_at`)
-		.bind(category.id, member.id, nomineeId, now, now).run();
+		.bind(category.id, member.id, nomineeId, now, now, nomineeId, member.party_id, member.party_id).run();
+	if (meta.changes === 0) {
+		if ((await loadPhase(db, member.party_id)) !== "voting") throw apiError(409, votingClosed);
+		throw apiError(404, "That person is not part of this party.");
+	}
 	return respondWithState(c, member.party_id);
 });
 
@@ -326,7 +419,8 @@ awardRoutes.delete("/categories/:categoryId/vote", async (c) => {
 	const db = requireDb(c);
 	const member = await requireMember(c, partyIdOf(c));
 	const category = await requireCategory(db, member.party_id, requireCategoryId(c));
-	requirePhase(await loadPhase(db, member.party_id), "voting", "Voting is not open right now.");
-	await db.prepare("DELETE FROM award_votes WHERE category_id = ? AND voter_member_id = ?").bind(category.id, member.id).run();
+	const { meta } = await db.prepare(`DELETE FROM award_votes WHERE category_id = ? AND voter_member_id = ? AND ${inPhase("voting")}`)
+		.bind(category.id, member.id, member.party_id).run();
+	if (meta.changes === 0 && (await loadPhase(db, member.party_id)) !== "voting") throw apiError(409, votingClosed);
 	return respondWithState(c, member.party_id);
 });

@@ -54,8 +54,6 @@ export function useAwards() {
 	}, [api, partyId]);
 
 	useEffect(() => {
-		// Initial load; the state is set asynchronously once the request resolves.
-		// eslint-disable-next-line react-hooks/set-state-in-effect
 		void load();
 		const onVisible = () => {
 			if (document.visibilityState === "visible") void load();
@@ -71,5 +69,22 @@ export function useAwards() {
 		return data.awards;
 	}, [api, partyId]);
 
-	return { awards, setAwards, loadError, reload: load, mutate };
+	/**
+	 * Sends a vote whose effect the caller has already applied optimistically. Responses are not applied
+	 * one by one (with votes in several categories in flight, an earlier response could undo a later
+	 * optimistic change); instead, once every pending vote has settled, the state is reloaded once.
+	 */
+	const pendingVotes = useRef(0);
+	const sendVote = useCallback(async (suffix: string, init: PartyApiInit) => {
+		pendingVotes.current++;
+		latest.current++; // ignore any load already in flight
+		try {
+			await api(awardsPath(partyId, suffix), init);
+		} finally {
+			pendingVotes.current--;
+			if (pendingVotes.current === 0) void load();
+		}
+	}, [api, partyId, load]);
+
+	return { awards, setAwards, loadError, reload: load, mutate, sendVote };
 }

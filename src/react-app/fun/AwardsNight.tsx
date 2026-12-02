@@ -28,16 +28,25 @@ export function AwardsNight({ categories, onClose }: { categories: AwardCategory
 	const [index, setIndex] = useState(0);
 	const [stages, setStages] = useState<Record<string, Stage>>({});
 	const [burst, setBurst] = useState(0);
-	const timer = useRef<number>(undefined);
+	/** Drumroll timers, one per award; they keep running if the presenter moves on and are only cancelled on unmount. */
+	const timers = useRef(new Set<number>());
 	const nextRef = useRef<HTMLButtonElement>(null);
 
 	const category = categories[Math.min(index, categories.length - 1)];
 	const stage: Stage = (category && stages[category.id]) || "sealed";
+	const currentId = useRef(category?.id);
+	useEffect(() => {
+		currentId.current = category?.id;
+	}, [category?.id]);
 
 	useEffect(() => {
 		const dialog = dialogRef.current;
 		if (dialog && !dialog.open) dialog.showModal();
-		return () => window.clearTimeout(timer.current);
+		const pending = timers.current;
+		return () => {
+			pending.forEach((timer) => window.clearTimeout(timer));
+			pending.clear();
+		};
 	}, []);
 
 	// Once the envelope opens, move focus to "Next" so the presenter can keep going from the keyboard.
@@ -45,24 +54,26 @@ export function AwardsNight({ categories, onClose }: { categories: AwardCategory
 		if (stage === "open") nextRef.current?.focus();
 	}, [stage]);
 
-	const go = (next: number) => {
-		window.clearTimeout(timer.current);
-		setIndex(Math.max(0, Math.min(categories.length - 1, next)));
-	};
+	const go = (next: number) => setIndex(Math.max(0, Math.min(categories.length - 1, next)));
 
 	const open = () => {
 		if (!category || stage !== "sealed") return;
 		const id = category.id;
 		const finish = () => {
 			setStages((current) => ({ ...current, [id]: "open" }));
-			if (!reducedMotion) setBurst((value) => value + 1);
+			// Confetti only if this award is still on screen.
+			if (!reducedMotion && currentId.current === id) setBurst((value) => value + 1);
 		};
 		if (reducedMotion) {
 			finish();
 			return;
 		}
 		setStages((current) => ({ ...current, [id]: "drumroll" }));
-		timer.current = window.setTimeout(finish, DRUMROLL_MS);
+		const timer = window.setTimeout(() => {
+			timers.current.delete(timer);
+			finish();
+		}, DRUMROLL_MS);
+		timers.current.add(timer);
 	};
 
 	const onKeyDown = (event: KeyboardEvent<HTMLDialogElement>) => {

@@ -429,6 +429,10 @@
 	cursor: pointer;
 }
 
+.fun-picker .fun-picker-lead {
+	margin: 0;
+}
+
 .fun-picker-people input {
 	width: 18px;
 	height: 18px;

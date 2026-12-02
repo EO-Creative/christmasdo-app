@@ -35,9 +35,9 @@ export interface StarterAward {
 /** Kind, office-safe categories the organiser can add in one click. */
 export const STARTER_AWARDS: readonly StarterAward[] = [
 	{ emoji: "🧶", title: "Best Christmas jumper", description: "Knitwear so festive it could guide Santa’s sleigh." },
-	{ emoji: "📧", title: "Most likely to reply-all", description: "Everyone knows. Everyone has seen it. Everyone." },
+	{ emoji: "📬", title: "Inbox hero", description: "Always replies, always helpful, somehow never buried in email." },
 	{ emoji: "🫖", title: "Tea-round hero", description: "Always first to the kettle, never forgets who takes sugar." },
-	{ emoji: "📅", title: "Meeting that could’ve been an email", description: "For the calendar invite we all still talk about." },
+	{ emoji: "📅", title: "Best meeting host", description: "Keeps it short, kind and on time, with an agenda and everything." },
 	{ emoji: "🧘", title: "Calmest under deadline", description: "Unflappable when the deadline moved to yesterday." },
 	{ emoji: "🪴", title: "Best desk plant parent", description: "Their plants are thriving. Ours are… resting." },
 	{ emoji: "😂", title: "Office comedian", description: "Reliably makes Monday mornings better." },
@@ -45,7 +45,7 @@ export const STARTER_AWARDS: readonly StarterAward[] = [
 	{ emoji: "🎧", title: "Best work playlist", description: "Their headphones leak bangers." },
 	{ emoji: "🍪", title: "Snack drawer legend", description: "Keeper of biscuits, sharer of treats." },
 	{ emoji: "💡", title: "Idea of the year", description: "The suggestion that actually made a difference." },
-	{ emoji: "🔇", title: "“You’re on mute”", description: "Our most enthusiastic silent contributor on calls." },
+	{ emoji: "🌟", title: "Brightened up our year", description: "The person who made the hard weeks feel lighter." },
 ];
 
 export interface AwardVote {

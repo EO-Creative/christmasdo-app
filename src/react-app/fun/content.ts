@@ -25,7 +25,7 @@ export const CRACKER_JOKES: readonly CrackerJoke[] = [
 	{ question: "What do angry mice send each other at Christmas?", punchline: "Cross-mouse cards." },
 	{ question: "What did Adam say the day before Christmas?", punchline: "It’s Christmas, Eve!" },
 	{ question: "Why was the snowman looking through the carrots?", punchline: "He was picking his nose." },
-	{ question: "What do you call a reindeer with no eyes?", punchline: "No idea." },
+	{ question: "What do you call a snowman’s dog?", punchline: "A slush puppy." },
 	{ question: "What do you call a greedy elf?", punchline: "Elfish." },
 	{ question: "Why is it getting harder to buy Advent calendars?", punchline: "Their days are numbered." },
 	{ question: "What do you get if you eat Christmas decorations?", punchline: "Tinsel-itis." },
@@ -62,7 +62,7 @@ export const ICEBREAKERS: readonly string[] = [
 	"Real tree or artificial? Defend your answer.",
 	"What’s one thing you’d like to learn next year?",
 	"What’s the most unusual thing you’ve eaten on Christmas Day?",
-	"Which colleague would you want on your team in a pub quiz, and why?",
+	"What’s a hidden talent that might surprise the team?",
 	"What’s the best piece of advice you’ve been given at work?",
 	"Mince pies: warm with cream, or cold straight from the box?",
 	"What’s your favourite winter walk or wintry place?",
@@ -72,11 +72,11 @@ export const ICEBREAKERS: readonly string[] = [
 ];
 
 export const WOULD_YOU_RATHER: readonly string[] = [
-	"Would you rather only eat sprouts at Christmas dinner, or have no pigs in blankets?",
+	"Would you rather have Christmas dinner for breakfast, or breakfast for Christmas dinner?",
 	"Would you rather wear a Christmas jumper every day in December, or never wear one again?",
 	"Would you rather be one of Santa’s elves or one of his reindeer?",
 	"Would you rather have snow every Christmas, or sunshine every Christmas?",
-	"Would you rather sing karaoke at the party, or give a five-minute speech?",
+	"Would you rather spend a snow day building a snowman, or curled up with a film?",
 	"Would you rather unwrap one big present, or twenty tiny ones?",
 	"Would you rather have Christmas music playing all year, or never hear it again?",
 	"Would you rather build a snowman or have a snowball fight?",
@@ -91,5 +91,5 @@ export const WOULD_YOU_RATHER: readonly string[] = [
 	"Would you rather know what all your presents are, or be surprised by every one?",
 	"Would you rather have a talking snowman or a flying reindeer as a pet?",
 	"Would you rather lead the conga line or start the Christmas quiz?",
-	"Would you rather have mulled wine or hot chocolate on tap?",
+	"Would you rather have hot chocolate or spiced apple juice on tap?",
 ];

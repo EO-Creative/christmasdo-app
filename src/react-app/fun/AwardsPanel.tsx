@@ -1,4 +1,4 @@
-import { useId, useMemo, useState, type FormEvent } from "react";
+import { useId, useMemo, useState, type Dispatch, type FormEvent, type SetStateAction } from "react";
 import {
 	AWARD_DESCRIPTION_MAX, AWARD_TITLE_MAX, DEFAULT_AWARD_EMOJI, STARTER_AWARDS, isValidAwardEmoji, joinNames,
 	type AwardsPhase,
@@ -19,14 +19,14 @@ const phaseSteps: { phase: AwardsPhase; label: string }[] = [
 const phaseLeads: Record<AwardsPhase, string> = {
 	setup: "Suggest some light-hearted awards for the team. Keep them kind: everyone should be happy to win one.",
 	voting: "Votes are secret. Nobody (not even the organiser) sees who is winning until the big reveal.",
-	revealed: "The envelopes are open! Start awards night to reveal them one by one on the big screen.",
+	revealed: "Voting has closed and the results are sealed for good. Start awards night to reveal them one by one on the big screen.",
 };
 
 /** Office awards: categories, secret voting and the reveal. */
 export function AwardsPanel() {
 	const { isAdmin, members } = usePartyContext();
 	const me = useCurrentMember();
-	const { awards, setAwards, loadError, reload, mutate } = useAwards();
+	const { awards, setAwards, loadError, reload, mutate, sendVote } = useAwards();
 	const [status, setStatus] = useState<{ tone: "info" | "error"; text: string }>();
 	const [busy, setBusy] = useState("");
 	const [night, setNight] = useState(false);
@@ -99,18 +99,19 @@ export function AwardsPanel() {
 							{phase === "voting" && (
 								<>
 									<button type="button" className="btn btn-festive" disabled={busy !== ""} onClick={() => {
-										if (window.confirm("Close voting and reveal the winners to everyone?")) void setPhase("revealed", "Winners revealed. Time for awards night!");
+										if (window.confirm("Close voting and reveal the winners to everyone? This is final: voting can’t be reopened afterwards.")) {
+											void setPhase("revealed", "Winners revealed. Time for awards night!");
+										}
 									}}>Close voting &amp; reveal</button>
-									<button type="button" className="btn btn-secondary" disabled={busy !== ""}
-										onClick={() => setPhase("setup", "Back to setup. Votes so far are kept.")}>Back to setup</button>
+									<button type="button" className="btn btn-secondary" disabled={busy !== ""} onClick={() => {
+										if (window.confirm("Go back to setup? This clears every vote cast so far, and everyone will need to vote again once voting reopens.")) {
+											void setPhase("setup", "Back to setup. All votes were cleared.");
+										}
+									}}>Back to setup</button>
 								</>
 							)}
-							{phase === "revealed" && (
-								<button type="button" className="btn btn-secondary" disabled={busy !== ""} onClick={() => {
-									if (window.confirm("Hide the results and reopen voting?")) void setPhase("voting", "Results hidden; voting is open again.");
-								}}>Hide results &amp; reopen voting</button>
-							)}
 						</div>
+						{phase === "voting" && <p className="field-hint">Revealing is final, so nobody can peek at the results and reopen voting.</p>}
 						{phase === "setup" && categories.length === 0 && <p className="field-hint">Add at least one award to open voting.</p>}
 					</div>
 				)}
@@ -120,7 +121,7 @@ export function AwardsPanel() {
 			</section>
 
 			{phase === "setup" && <SetupView awards={awards} me={me} members={members} isAdmin={isAdmin} busy={busy} run={run} mutate={mutate} />}
-			{phase === "voting" && <VotingView awards={awards} me={me} members={members} setAwards={setAwards} run={run} mutate={mutate} />}
+			{phase === "voting" && <VotingView awards={awards} me={me} members={members} setAwards={setAwards} run={run} sendVote={sendVote} />}
 			{phase === "revealed" && <ResultsView categories={categories} me={me} />}
 
 			{night && <AwardsNight categories={categories} onClose={() => setNight(false)} />}
@@ -279,28 +280,31 @@ interface VotingProps {
 	awards: AwardsState;
 	me: PartyMember;
 	members: PartyMember[];
-	setAwards: (awards: AwardsState) => void;
+	setAwards: Dispatch<SetStateAction<AwardsState | undefined>>;
 	run: Run;
-	mutate: Mutate;
+	sendVote: ReturnType<typeof useAwards>["sendVote"];
 }
 
-function VotingView({ awards, me, members, setAwards, run, mutate }: VotingProps) {
+function VotingView({ awards, me, members, setAwards, run, sendVote }: VotingProps) {
 	const { categories } = awards;
 	const voted = categories.filter((category) => category.myVote).length;
 	const nominees = members.filter((member) => member.id !== me.id);
 	const percent = categories.length ? Math.round((voted / categories.length) * 100) : 0;
 
-	/** Optimistic vote: update locally, then let the server response (or a reload on error) settle it. */
+	/** Optimistic vote: update locally; the state is reloaded from the server once all votes settle. */
 	const vote = (category: AwardCategory, nomineeId: string | null) => {
-		const voterCount = category.voterCount + (category.myVote ? 0 : 1) - (nomineeId ? 0 : 1);
-		setAwards({
-			...awards,
-			categories: categories.map((item) => item.id === category.id ? { ...item, myVote: nomineeId, voterCount } : item),
+		setAwards((current) => current && {
+			...current,
+			categories: current.categories.map((item) => item.id !== category.id ? item : {
+				...item,
+				myVote: nomineeId,
+				voterCount: Math.max(0, item.voterCount + (item.myVote ? 0 : 1) - (nomineeId ? 0 : 1)),
+			}),
 		});
 		const path = `/categories/${category.id}/vote`;
 		void run(`vote-${category.id}`, () => nomineeId
-			? mutate(path, { method: "PUT", json: { nomineeId } })
-			: mutate(path, { method: "DELETE" }));
+			? sendVote(path, { method: "PUT", json: { nomineeId } })
+			: sendVote(path, { method: "DELETE" }));
 	};
 
 	if (nominees.length === 0) {
