@@ -1,4 +1,5 @@
 import { useId, useState, type FormEvent } from "react";
+import { ClaimGuestPicker } from "../guests/ClaimGuestPicker";
 import { errorMessage } from "../lib/api";
 import { formatLongDate, formatMoney } from "../lib/format";
 import { usePartyContext } from "./party-context";
@@ -40,6 +41,7 @@ export function JoinPrompt() {
 					{shown.map((member) => member.name).join(", ")}{members.length > shown.length ? ` and ${members.length - shown.length} more` : ""}
 				</p>
 			)}
+			<ClaimGuestPicker />
 			<form className="join-form" onSubmit={join}>
 				<div className="field">
 					<label htmlFor={inputId}>What should we call you?</label>

@@ -10,6 +10,8 @@
  * Order here is the order of the tab navigation.
  */
 import type { ComponentType } from "react";
+import { GuestsOverviewCard } from "../guests/GuestsOverviewCard";
+import { GuestsTab } from "../guests/GuestsTab";
 import { Overview } from "./Overview";
 import { VenuesOverviewCard } from "../venues/VenuesOverviewCard";
 import { VenuesTab } from "../venues/VenuesTab";
@@ -26,6 +28,7 @@ export interface PartyTab {
 
 export const partyTabs: readonly PartyTab[] = [
 	{ id: "overview", label: "Overview", icon: "🎄", component: Overview },
+	{ id: "guests", label: "Guests", icon: "💌", component: GuestsTab, overviewCard: GuestsOverviewCard },
 	{ id: "venues", label: "Venues", icon: "📍", component: VenuesTab, overviewCard: VenuesOverviewCard },
 	{ id: "invite", label: "Invite", icon: "✉️", component: InviteTab, overviewCard: InviteOverviewCard },
 ];

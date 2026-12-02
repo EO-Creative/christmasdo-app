@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useHeadcount } from "../guests/guests-api";
 import { usePartyContext } from "../party/party-context";
 import { VenueFinder } from "./VenueFinder";
 
@@ -9,6 +10,10 @@ export function VenuesTab() {
 	// user chooses to load a newer search someone else started.
 	const [shownSearchId, setShownSearchId] = useState(party.activeSearchId ?? "");
 	const [finderKey, setFinderKey] = useState(0);
+	// Default group size: confirmed headcount (yes + plus-ones), else the member count.
+	const headcount = useHeadcount();
+	const defaultGroupSize = headcount.confirmed !== undefined && headcount.confirmed >= 2 ? headcount.confirmed
+		: members.length >= 2 ? members.length : undefined;
 	const newerSearch = party.activeSearchId && party.activeSearchId !== shownSearchId ? party.activeSearchId : undefined;
 
 	return (
@@ -22,17 +27,17 @@ export function VenuesTab() {
 					}}>Show the latest shortlist</button>
 				</div>
 			)}
-			<VenueFinder
+			{headcount.loading ? <p className="loading-card" role="status">Loading the venue finder…</p> : <VenueFinder
 				key={finderKey}
 				partyId={partyId}
 				initialSearchId={shownSearchId || undefined}
 				defaultLocation={party.areaLabel ? { label: party.areaLabel, lat: party.areaLat, lon: party.areaLon } : null}
-				defaultGroupSize={members.length >= 2 ? members.length : undefined}
+				defaultGroupSize={defaultGroupSize}
 				onSearchSaved={(searchId) => {
 					setShownSearchId(searchId);
 					void refresh();
 				}}
-			/>
+			/>}
 		</div>
 	);
 }
