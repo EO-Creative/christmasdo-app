@@ -1,5 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-	<rect width="64" height="64" rx="15" fill="#205c43" />
-	<path d="M32 10 20 27h7L16 41h12v10h8V41h12L37 27h7L32 10Z" fill="#f2f7e9" />
-	<circle cx="45" cy="18" r="5" fill="#c94c4c" />
+	<defs>
+		<radialGradient id="bauble" cx="0.38" cy="0.35" r="0.7">
+			<stop offset="0" stop-color="#e27b8c" />
+			<stop offset="0.55" stop-color="#a3233b" />
+			<stop offset="1" stop-color="#6e1223" />
+		</radialGradient>
+	</defs>
+	<rect width="64" height="64" rx="15" fill="#143a2a" />
+	<path d="M32 8 20 25h6.5L15 40h12.5v10h9V40H49L37.5 25H44L32 8Z" fill="#f6efe0" />
+	<path d="M32 3.5l1.6 3.3 3.6.5-2.6 2.5.6 3.6L32 11.7l-3.2 1.7.6-3.6-2.6-2.5 3.6-.5Z" fill="#c9a24a" />
+	<circle cx="46" cy="45" r="9" fill="url(#bauble)" />
+	<rect x="43.5" y="34" width="5" height="3.5" rx="1" fill="#c9a24a" />
+	<circle cx="43" cy="42" r="2" fill="#fff" opacity=".55" />
 </svg>

@@ -1,0 +1,92 @@
+/** Pure formatting helpers (no DOM), unit-tested in format.test.mjs. */
+
+const isoDatePattern = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** Parses `YYYY-MM-DD` as a local calendar date (not UTC midnight). */
+export function parseIsoDate(value: string): Date | undefined {
+	const match = isoDatePattern.exec(value);
+	if (!match) return undefined;
+	const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+	return date.getMonth() === Number(match[2]) - 1 ? date : undefined;
+}
+
+/** `YYYY-MM-DD` for a local date (e.g. today, for `<input type="date" min>`). */
+export function toIsoDate(date: Date): string {
+	return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+/** "Friday 18 December 2026" */
+export function formatLongDate(value: string, locale = "en-GB"): string {
+	const date = parseIsoDate(value);
+	return date ? date.toLocaleDateString(locale, { weekday: "long", day: "numeric", month: "long", year: "numeric" }) : value;
+}
+
+/** "Fri 18 Dec" */
+export function formatShortDate(value: string, locale = "en-GB"): string {
+	const date = parseIsoDate(value);
+	return date ? date.toLocaleDateString(locale, { weekday: "short", day: "numeric", month: "short" }) : value;
+}
+
+/** Whole calendar days from `now` (local) until the event date; negative once it has passed. */
+export function daysUntil(eventDate: string, now: Date): number | undefined {
+	const date = parseIsoDate(eventDate);
+	if (!date) return undefined;
+	const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+	return Math.round((date.getTime() - today.getTime()) / 86_400_000);
+}
+
+/** "12 days to go", "Tomorrow!", "It’s party day!", "3 days ago". */
+export function countdownLabel(days: number): string {
+	if (days > 1) return `${days} days to go`;
+	if (days === 1) return "Tomorrow!";
+	if (days === 0) return "It’s party day!";
+	if (days === -1) return "Yesterday";
+	return `${-days} days ago`;
+}
+
+/** Formats pence as money: whole amounts without decimals ("£45"), otherwise two ("£45.50"). */
+export function formatMoney(pence: number, currency = "GBP", locale = "en-GB"): string {
+	const whole = pence % 100 === 0;
+	try {
+		return new Intl.NumberFormat(locale, {
+			style: "currency", currency, minimumFractionDigits: whole ? 0 : 2, maximumFractionDigits: 2,
+		}).format(pence / 100);
+	} catch {
+		return `${(pence / 100).toFixed(whole ? 0 : 2)} ${currency}`;
+	}
+}
+
+/**
+ * Parses a user-typed amount ("45", "45.5", "£1,200.00") into pence.
+ * Returns `null` for blank input and `undefined` when invalid.
+ */
+export function parseMoneyToPence(text: string): number | null | undefined {
+	const cleaned = text.trim().replace(/^[£$€]/, "").replace(/,/g, "").trim();
+	if (!cleaned) return null;
+	if (!/^\d{1,7}(?:\.\d{1,2})?$/.test(cleaned)) return undefined;
+	const [pounds, fraction = ""] = cleaned.split(".");
+	return Number(pounds) * 100 + Number(fraction.padEnd(2, "0"));
+}
+
+/** Pence to an editable input value: 4500 → "45", 4550 → "45.50". */
+export function penceToInput(pence: number | null): string {
+	if (pence === null) return "";
+	return pence % 100 === 0 ? String(pence / 100) : (pence / 100).toFixed(2);
+}
+
+/** Up to two initials for an avatar. */
+export function initials(name: string): string {
+	const parts = name.trim().split(/\s+/).filter(Boolean);
+	const letters = parts.length > 1 ? [parts[0], parts[parts.length - 1]] : parts;
+	return letters.map((part) => [...part][0] ?? "").join("").toLocaleUpperCase() || "?";
+}
+
+/** The currency symbol for an input prefix, e.g. "£". */
+export function currencySymbol(currency: string, locale = "en-GB"): string {
+	try {
+		return new Intl.NumberFormat(locale, { style: "currency", currency }).formatToParts(0)
+			.find((part) => part.type === "currency")?.value ?? currency;
+	} catch {
+		return currency;
+	}
+}

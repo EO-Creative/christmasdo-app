@@ -1,0 +1,29 @@
+/**
+ * The party TAB REGISTRY. Each party feature adds one import and one entry here.
+ *
+ * - `id` becomes the URL segment: /p/:partyId/<id> ("overview" is the default at /p/:partyId).
+ * - `component` renders the tab body (no props; use usePartyContext()). It renders only after the
+ *   visitor has joined, so `me` is set (use useCurrentMember()).
+ * - `overviewCard` (optional) renders a compact "at a glance" summary on the Overview tab. The Overview
+ *   wraps it in a card with the tab's icon, label and an "Open" link, so render only the body.
+ *
+ * Order here is the order of the tab navigation.
+ */
+import type { ComponentType } from "react";
+import { Overview } from "./Overview";
+import { VenuesOverviewCard } from "../venues/VenuesOverviewCard";
+import { VenuesTab } from "../venues/VenuesTab";
+
+export interface PartyTab {
+	id: string;
+	label: string;
+	/** Emoji (or short text) shown beside the label. Decorative; hidden from screen readers. */
+	icon: string;
+	component: ComponentType;
+	overviewCard?: ComponentType;
+}
+
+export const partyTabs: readonly PartyTab[] = [
+	{ id: "overview", label: "Overview", icon: "🎄", component: Overview },
+	{ id: "venues", label: "Venues", icon: "📍", component: VenuesTab, overviewCard: VenuesOverviewCard },
+];

@@ -1,14 +1,174 @@
+/*
+ * Christmas Do design tokens and base element styles.
+ *
+ * Use the SEMANTIC tokens (--color-*, --space-*, --radius-*, --shadow-*, --font-*) in feature CSS,
+ * never raw hex values, so light and dark mode both work automatically. Palette tokens exist for
+ * the rare decorative case. Shared component classes live in styles/components.css.
+ */
+
 :root {
-	font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+	color-scheme: light dark;
+
+	/* ---- Palette ---- */
+	--evergreen-950: #08170f;
+	--evergreen-900: #0e2519;
+	--evergreen-800: #143a2a;
+	--evergreen-700: #1b4d38;
+	--evergreen-600: #236047;
+	--evergreen-500: #2e7a5a;
+	--evergreen-300: #8cc5a6;
+	--evergreen-100: #e2efe6;
+	--cranberry-700: #87182d;
+	--cranberry-600: #a3233b;
+	--cranberry-400: #e27b8c;
+	--cranberry-100: #f8e3e6;
+	--gold-700: #7d5c16;
+	--gold-500: #c9a24a;
+	--gold-300: #e7cf8f;
+	--gold-100: #f6ecd3;
+	--cream-50: #fffdf8;
+	--cream-100: #fbf6ec;
+	--cream-200: #f3ebdb;
+	--cream-300: #e7dcc6;
+	--ink-900: #1b2a23;
+	--ink-700: #3b4a43;
+	--ink-500: #56655d;
+
+	/* ---- Semantic colours (light) ---- */
+	--color-bg: var(--cream-100);
+	--color-bg-glow-1: rgba(201, 162, 74, 0.16);
+	--color-bg-glow-2: rgba(46, 122, 90, 0.12);
+	--color-surface: var(--cream-50);
+	--color-surface-raised: #ffffff;
+	--color-surface-muted: #f6f0e3;
+	--color-text: var(--ink-900);
+	--color-text-muted: var(--ink-500);
+	--color-heading: var(--evergreen-800);
+	--color-border: #e6dccb;
+	--color-border-strong: #cfc2a9;
+	--color-primary: var(--evergreen-700);
+	--color-primary-hover: var(--evergreen-800);
+	--color-on-primary: #ffffff;
+	--color-primary-soft: var(--evergreen-100);
+	--color-on-primary-soft: var(--evergreen-700);
+	--color-festive: var(--cranberry-600);
+	--color-festive-hover: var(--cranberry-700);
+	--color-on-festive: #ffffff;
+	--color-festive-soft: var(--cranberry-100);
+	--color-on-festive-soft: var(--cranberry-700);
+	--color-gold: var(--gold-500);
+	--color-gold-soft: var(--gold-100);
+	--color-on-gold-soft: var(--gold-700);
+	--color-link: var(--evergreen-600);
+	--color-focus: var(--evergreen-500);
+	--color-danger-bg: #fdf0ee;
+	--color-danger-border: #efc6c0;
+	--color-danger-text: #94302a;
+	--color-info-bg: #eef5f0;
+	--color-info-border: #cfe2d5;
+	--color-info-text: var(--evergreen-700);
+	--color-warning-bg: #fff6e4;
+	--color-warning-text: #74561a;
+	--color-snow: #ffffff;
+	--color-hero-from: var(--evergreen-800);
+	--color-hero-to: var(--evergreen-950);
+
+	/* ---- Venue category colours (map markers, legends) ---- */
+	--color-category-activities: #3f7a50;
+	--color-category-food: #c98420;
+	--color-category-drinks: #b23e47;
+
+	/* ---- Type ---- */
+	--font-body: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+	--font-display: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Times New Roman", serif;
+	--text-xs: 0.75rem;
+	--text-sm: 0.875rem;
+	--text-md: 1rem;
+	--text-lg: 1.125rem;
+	--text-xl: 1.375rem;
+	--text-2xl: clamp(1.6rem, 3.2vw, 2.1rem);
+	--text-3xl: clamp(2.3rem, 6vw, 3.9rem);
+
+	/* ---- Space, shape, depth ---- */
+	--space-1: 4px;
+	--space-2: 8px;
+	--space-3: 12px;
+	--space-4: 16px;
+	--space-5: 20px;
+	--space-6: 24px;
+	--space-7: 32px;
+	--space-8: 48px;
+	--space-9: 64px;
+	--radius-sm: 8px;
+	--radius-md: 12px;
+	--radius-lg: 18px;
+	--radius-xl: 26px;
+	--radius-pill: 999px;
+	--shadow-sm: 0 1px 2px rgba(27, 42, 35, 0.06), 0 2px 8px rgba(27, 42, 35, 0.04);
+	--shadow-md: 0 8px 24px rgba(27, 42, 35, 0.08);
+	--shadow-lg: 0 22px 60px rgba(27, 42, 35, 0.12);
+	--page-width: 1120px;
+	--page-gutter: clamp(16px, 4vw, 32px);
+	--transition: 160ms ease;
+
+	font-family: var(--font-body);
 	font-synthesis: none;
 	font-weight: 400;
-	line-height: 1.5;
-	color: #263d33;
-	background: #f5f7f3;
+	line-height: 1.55;
+	color: var(--color-text);
+	background: var(--color-bg);
 	text-rendering: optimizeLegibility;
 	-webkit-font-smoothing: antialiased;
 	-moz-osx-font-smoothing: grayscale;
 	font-optical-sizing: auto;
+}
+
+@media (prefers-color-scheme: dark) {
+	:root {
+		--color-bg: #0b1711;
+		--color-bg-glow-1: rgba(201, 162, 74, 0.1);
+		--color-bg-glow-2: rgba(46, 122, 90, 0.18);
+		--color-surface: #12211a;
+		--color-surface-raised: #172a21;
+		--color-surface-muted: #1a3026;
+		--color-text: #ede7da;
+		--color-text-muted: #a9b6ad;
+		--color-heading: #f4ecda;
+		--color-border: #253a30;
+		--color-border-strong: #36503f;
+		--color-primary: #7cc69c;
+		--color-primary-hover: #99d6b3;
+		--color-on-primary: #0b1711;
+		--color-primary-soft: #1d3a2d;
+		--color-on-primary-soft: #a9dcbf;
+		--color-festive: #e8808f;
+		--color-festive-hover: #f19ba7;
+		--color-on-festive: #22080e;
+		--color-festive-soft: #3a1820;
+		--color-on-festive-soft: #f3b3bd;
+		--color-gold: #d9b765;
+		--color-gold-soft: #33290f;
+		--color-on-gold-soft: #ecd08b;
+		--color-link: #8fd0aa;
+		--color-focus: #a9dcbf;
+		--color-danger-bg: #351a18;
+		--color-danger-border: #5d2a25;
+		--color-danger-text: #f4b4ab;
+		--color-info-bg: #16291f;
+		--color-info-border: #2a4637;
+		--color-info-text: #a9dcbf;
+		--color-warning-bg: #33290f;
+		--color-warning-text: #ecd08b;
+		--color-snow: #f4f1e8;
+		--color-hero-from: #10291d;
+		--color-hero-to: #061009;
+		--color-category-activities: #6fb383;
+		--color-category-food: #e0a04a;
+		--color-category-drinks: #e07079;
+		--shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+		--shadow-md: 0 8px 24px rgba(0, 0, 0, 0.35);
+		--shadow-lg: 0 22px 60px rgba(0, 0, 0, 0.45);
+	}
 }
 
 *,
@@ -17,20 +177,72 @@
 	box-sizing: border-box;
 }
 
+html {
+	-webkit-text-size-adjust: 100%;
+}
+
 body {
 	min-width: 320px;
 	min-height: 100vh;
 	margin: 0;
 	background:
-		radial-gradient(ellipse at 50% 0, rgba(226, 237, 224, 0.8), transparent 48rem),
-		#f5f7f3;
+		radial-gradient(ellipse 60rem 32rem at 85% -8%, var(--color-bg-glow-1), transparent 70%),
+		radial-gradient(ellipse 50rem 30rem at 0% 10%, var(--color-bg-glow-2), transparent 70%),
+		var(--color-bg);
+	background-attachment: fixed;
 }
 
 #root {
 	min-height: 100vh;
 }
 
+h1,
+h2,
+h3,
+h4 {
+	margin: 0;
+	color: var(--color-heading);
+	font-family: var(--font-display);
+	font-weight: 600;
+	letter-spacing: -0.015em;
+	line-height: 1.15;
+	text-wrap: balance;
+}
+
+p {
+	margin: 0;
+}
+
+a {
+	color: var(--color-link);
+	text-underline-offset: 0.18em;
+}
+
 button,
-input {
+input,
+select,
+textarea {
 	font: inherit;
+	color: inherit;
+}
+
+:focus-visible {
+	outline: 3px solid var(--color-focus);
+	outline-offset: 2px;
+}
+
+::selection {
+	background: var(--color-gold-soft);
+	color: var(--color-text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	*,
+	*::before,
+	*::after {
+		scroll-behavior: auto !important;
+		transition-duration: 0.01ms !important;
+		animation-duration: 0.01ms !important;
+		animation-iteration-count: 1 !important;
+	}
 }

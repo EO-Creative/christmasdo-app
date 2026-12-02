@@ -1,0 +1,265 @@
+# Christmas Do — engineering guide
+
+Christmas Do (christmasdo.app) is an office Christmas party planner. A **party** is the central object;
+features (venues, guests, budget, …) are **tabs** of a party. React + Vite front end, Hono API on
+Cloudflare Workers, Cloudflare D1 (SQLite), Workers AI.
+
+## Commands
+
+```bash
+npm test        # node --test (Node ≥ 22.13; .test.mjs files import .ts via type stripping)
+npm run lint    # eslint, must report 0 errors
+npm run build   # tsc -b && vite build
+npm run dev     # Vite + local Worker; first run: npx wrangler d1 migrations apply christmasdo-db --local
+```
+
+Never run `--remote` wrangler commands or `wrangler deploy` from a feature branch.
+
+## Layout
+
+```
+migrations/NNNN_name.sql          D1 schema, applied in filename order
+src/shared/                       code used by both Worker and client (search-intent.ts)
+src/worker/
+  index.ts                        entry: mounts route modules from ONE list (routeModules)
+  types.ts                        AppEnv / WorkerBindings (DB, AI, GEOAPIFY_API_KEY)
+  lib/http.ts                     apiError(), requireDb(), readJsonObject(), rejectUnknownKeys(), noStore()
+  lib/validation.ts               isRecord, isValidUuid, requiredText/optionalText, date/time/lat/lon checks
+  lib/party-auth.ts               requireParty/requireAdmin/getMember/requireMember/isAdmin, token hashing
+  lib/parties.ts                  PartyRow/PartyMemberRow types, DTO mappers, MAX_PARTY_MEMBERS
+  lib/geoapify.ts, lib/search-snapshot.ts   venue search internals
+  routes/                         one Hono sub-app per area: locations, interpret, venues, searches, parties
+  test-support/sqlite-d1.mjs      D1 adapter on node:sqlite for tests (all migrations applied)
+src/react-app/
+  App.tsx                         shell + route switch; lib/router.ts is the tiny router
+  index.css                       DESIGN TOKENS (colours, type, spacing, radii, shadows; light + dark)
+  styles/components.css           SHARED CLASSES (.card, .btn, .field, .pill, .stat, .alert, …)
+  components/                     shared UI: Link, LocationCombobox, CopyLinkField, SiteHeader, Snowfall
+  lib/                            api.ts (requestJson), storage.ts (browser id, admin tokens), format.ts, hooks.ts
+  landing/                        "/" landing + create-party form
+  party/                          PartyProvider/party-context (PartyContext), PartyPage, JoinPrompt, Overview, tabs.tsx
+  venues/                         VenueFinder (standalone + embedded), VenuesTab, VenuesOverviewCard, map
+```
+
+### Routes
+
+| URL | View |
+| --- | --- |
+| `/` | Landing (create party, recently viewed parties) |
+| `/venues`, legacy `/?share=<searchId>` | Standalone venue finder; `?share=` opens a shared shortlist |
+| `/p/:partyId` | Party overview tab |
+| `/p/:partyId/:tabId` | Any registered tab |
+| `/p/:partyId#admin=<token>` | Organiser link: token is stored in localStorage and stripped from the URL |
+
+Cloudflare serves `index.html` for unknown navigation paths (`not_found_handling: single-page-application`).
+
+### Identity and auth model
+
+- **Browser id**: random UUID in localStorage `christmasdo-voter-id` (`getBrowserId()`), sent as
+  `X-Browser-Id`. It is also the shortlist `voterId`. Lightweight, link-based identity, not sign-in.
+- **Member**: a `party_members` row binding a browser id to a display name. `me` in the client.
+- **Organiser/admin**: creating a party returns `adminToken` once; only its SHA-256 is stored. The client
+  keeps it in localStorage `christmasdo-admin:<partyId>` and sends `X-Party-Admin`. Membership does
+  **not** imply admin and admin does not imply membership.
+- Anyone with the party id can read it and join. Treat party data as visible to everyone invited.
+
+### API conventions
+
+- JSON in and out. Errors are always `{ "error": "Human readable sentence." }` with a meaningful status
+  (400 invalid, 403 not allowed, 404 missing, 409 conflict/limit, 413 too large, 503 storage unavailable).
+- Reads that depend on the caller or change often: call `noStore(c)` (`Cache-Control: no-store`).
+- Validate every field strictly (type, trimmed length, format, range); reject unknown body keys with
+  `rejectUnknownKeys`. Never return `admin_token_hash` or `browser_id`.
+- Bound everything (rows per party, body size, string lengths) — see `MAX_PARTY_MEMBERS`.
+- IDs are `crypto.randomUUID()`; timestamps are `Date.now()` integers (`created_at`, `updated_at`).
+- Throw `apiError(status, message)` from handlers and helpers; Hono turns it into the JSON response.
+- Existing venue/search routes keep their original inline style; do not change their response shapes.
+
+## How to add a party feature
+
+Example: a "Wishlist" tab. Replace names as needed. Keep everything for the feature in its own files.
+
+### 1. Migration
+
+Create `migrations/NNNN_<feature>.sql` with the number assigned to you (0005 = parties; 0006 = Guests & RSVP;
+coordinate the next numbers). Reference parties with a cascade, add CHECK constraints, index by party:
+
+```sql
+CREATE TABLE wishlist_items (
+	id TEXT PRIMARY KEY NOT NULL,
+	party_id TEXT NOT NULL REFERENCES parties(id) ON DELETE CASCADE,
+	member_id TEXT REFERENCES party_members(id) ON DELETE SET NULL,
+	title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 120),
+	created_at INTEGER NOT NULL
+);
+CREATE INDEX wishlist_items_by_party ON wishlist_items(party_id, created_at);
+```
+
+To extend members, `ALTER TABLE party_members ADD COLUMN …` (nullable or with a DEFAULT). Never edit an
+existing migration. Apply locally with `npx wrangler d1 migrations apply christmasdo-db --local`.
+
+### 2. Route module + one-line mount
+
+`src/worker/routes/wishlist.ts`:
+
+```ts
+import { Hono } from "hono";
+import type { AppEnv } from "../types.ts";
+import { apiError, noStore, readJsonObject, rejectUnknownKeys, requireDb } from "../lib/http.ts";
+import { requireAdmin, requireMember } from "../lib/party-auth.ts";
+import { requiredText } from "../lib/validation.ts";
+
+/** Mounted at /api/parties/:partyId/wishlist */
+export const wishlistRoutes = new Hono<AppEnv>();
+
+wishlistRoutes.get("/", async (c) => {
+	const member = await requireMember(c, c.req.param("partyId")!); // 400/404/403 handled for you
+	const { results } = await requireDb(c).prepare(
+		"SELECT id, title FROM wishlist_items WHERE party_id = ? ORDER BY created_at LIMIT 500",
+	).bind(member.party_id).all<{ id: string; title: string }>();
+	noStore(c);
+	return c.json({ items: results });
+});
+
+wishlistRoutes.post("/", async (c) => {
+	const member = await requireMember(c, c.req.param("partyId")!);
+	const body = await readJsonObject(c);
+	rejectUnknownKeys(body, ["title"]);
+	const title = requiredText(body.title, "Title", { max: 120 });
+	const id = crypto.randomUUID();
+	await requireDb(c).prepare("INSERT INTO wishlist_items (id, party_id, member_id, title, created_at) VALUES (?, ?, ?, ?, ?)")
+		.bind(id, member.party_id, member.id, title, Date.now()).run();
+	return c.json({ item: { id, title } }, 201);
+});
+
+wishlistRoutes.delete("/:itemId", async (c) => {
+	const party = await requireAdmin(c, c.req.param("partyId")!); // organiser only
+	// …validate itemId with isValidUuid, delete WHERE id = ? AND party_id = ?, 404 if no change
+	throw apiError(501, "Not implemented yet.");
+});
+```
+
+Then add **one line** to `routeModules` in `src/worker/index.ts`:
+
+```ts
+["/api/parties/:partyId/wishlist", wishlistRoutes],
+```
+
+Auth helpers (`src/worker/lib/party-auth.ts`):
+
+| Helper | Returns | Throws |
+| --- | --- | --- |
+| `requireParty(c, partyId)` | `PartyRow` | 400 bad id, 404 missing |
+| `requireMember(c, partyId)` | caller's `PartyMemberRow` | 400/404, 403 "Join this party first." |
+| `getMember(c, partyId)` | row or `undefined` | 400 malformed `X-Browser-Id` |
+| `requireAdmin(c, partyId)` | `PartyRow` | 400/404, 403 without a valid `X-Party-Admin` |
+| `isAdmin(c, party)` | `boolean` | never |
+| `requireBrowserId(c)` / `getBrowserId(c)` | browser UUID | 400 missing/malformed |
+
+Always scope queries by `party_id` from the helper result, never from the request body.
+
+### 3. Tests (harness)
+
+Add `src/worker/<feature>.test.mjs`. Use the real-SQL harness; `parties.test.mjs` shows the full pattern
+(including a `call()` helper and identity headers).
+
+```js
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import app from "./index.ts";
+import { createTestD1 } from "./test-support/sqlite-d1.mjs";
+
+const browserId = "11111111-1111-4111-8111-111111111111";
+
+test("members can add wishlist items", async () => {
+	const DB = createTestD1(); // fresh in-memory DB, every migration applied, foreign keys on
+	const created = await app.request("/api/parties", {
+		method: "POST",
+		headers: { "Content-Type": "application/json", "X-Browser-Id": browserId },
+		body: JSON.stringify({ name: "Test Do", organiserName: "Olivia" }),
+	}, { DB });
+	const { party, adminToken } = await created.json();
+
+	const response = await app.request(`/api/parties/${party.id}/wishlist`, {
+		method: "POST",
+		headers: { "Content-Type": "application/json", "X-Browser-Id": browserId },
+		body: JSON.stringify({ title: "Mince pies" }),
+	}, { DB });
+	assert.equal(response.status, 201);
+	assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM wishlist_items").get().n, 1); // sync assertions
+});
+```
+
+Cover: validation (400s), non-member 403, non-admin 403 where relevant, unknown party 404, limits, and
+that other parties' data is never visible. `DB.prepare(sql).bind(...).first()/all()/run()`, `DB.batch([...])`
+(atomic) and `DB.sqlite` (raw `node:sqlite`) are available.
+
+### 4. Client tab
+
+Create `src/react-app/wishlist/` with `WishlistTab.tsx`, optional `WishlistOverviewCard.tsx` and `wishlist.css`.
+
+```tsx
+import { useEffect, useState } from "react";
+import { errorMessage } from "../lib/api";
+import { useCurrentMember, usePartyContext } from "../party/party-context";
+import "./wishlist.css";
+
+export function WishlistTab() {
+	const { partyId, api, isAdmin } = usePartyContext(); // party, members, me, isAdmin, api, refresh, tabHref
+	const me = useCurrentMember(); // tabs only render after joining
+	const [items, setItems] = useState<{ id: string; title: string }[]>([]);
+	const [error, setError] = useState("");
+
+	useEffect(() => {
+		api<{ items: { id: string; title: string }[] }>(`/api/parties/${partyId}/wishlist`)
+			.then((data) => setItems(data.items))
+			.catch((caught) => setError(errorMessage(caught, "Could not load the wishlist.")));
+	}, [api, partyId]);
+
+	const add = (title: string) => api(`/api/parties/${partyId}/wishlist`, { method: "POST", json: { title } });
+	// …render with shared classes: <section className="card">, <button className="btn btn-primary">, etc.
+}
+```
+
+`api(path, init)` attaches `X-Browser-Id` and `X-Party-Admin`, encodes `json`, and throws
+`ApiRequestError` (`.message` = server `{ error }`, `.status`). Call `refresh()` after changing anything
+shown in the party header/overview (party details, members).
+
+Register it in `src/react-app/party/tabs.tsx` — one import and one entry:
+
+```tsx
+import { WishlistOverviewCard } from "../wishlist/WishlistOverviewCard";
+import { WishlistTab } from "../wishlist/WishlistTab";
+// …
+{ id: "wishlist", label: "Wishlist", icon: "🎁", component: WishlistTab, overviewCard: WishlistOverviewCard },
+```
+
+The tab gets the URL `/p/:id/wishlist`. The Overview renders `overviewCard` inside a card that already has
+the icon, label and an "Open" link — render only a compact body (a `.stat-row`, a short list, or an
+empty-state line with a call to action using `tabHref("wishlist")`). Keep it to one small fetch.
+
+### 5. CSS conventions
+
+- Tokens live in `src/react-app/index.css`. Use semantic tokens (`--color-surface`, `--color-text-muted`,
+  `--color-primary`, `--color-festive`, `--space-4`, `--radius-lg`, `--shadow-sm`, `--font-display` …),
+  never raw hex, so dark mode works for free.
+- Reuse shared classes from `src/react-app/styles/components.css` first: `.card`, `.card-header`,
+  `.card-lead`, `.btn` + `.btn-primary|secondary|ghost|festive|danger` (+ `.btn-sm|lg|block`), `.field`,
+  `.input`, `.input-affix`, `.field-hint`, `.field-error`, `.pill` (+ `-festive|-gold|-primary`),
+  `.stat-row/.stat/.stat-value/.stat-label`, `.avatar`, `.alert` (+ `-error|-info|-success`),
+  `.empty-state`, `.tab-panel`, `.stack`, `.cluster`, `.form-grid`, `.section-title`, `.eyebrow`.
+- Feature CSS goes next to the feature (`wishlist/wishlist.css`, imported by the component) and every
+  selector is prefixed with the feature name (`.wishlist-…`). All CSS ends up in one bundle, so an
+  unprefixed rule leaks into every page.
+- Mobile first: everything must work at 360px wide with no horizontal scroll. Buttons/targets ≥ 36px
+  (44px preferred).
+- Accessibility: every control has a `<label>`; async status/errors go in `role="status"`/`role="alert"`
+  (`aria-live`); keep visible focus (the global `:focus-visible` ring); decorative emoji get `aria-hidden`.
+
+### 6. Checklist before handing over
+
+- [ ] `npm test`, `npm run lint` (0 errors) and `npm run build` pass
+- [ ] Migration applies locally; no existing migration edited
+- [ ] New route module mounted with one line; error bodies are `{ error }`; reads are `no-store`
+- [ ] Tab registered with one entry; overview card is compact
+- [ ] Works at 360px and in dark mode
