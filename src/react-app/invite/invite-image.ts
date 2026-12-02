@@ -97,7 +97,7 @@ export function buildInviteSvg(input: InviteImageInput): string {
 
 	if (input.note) {
 		y += 30;
-		for (const line of wrapText(input.note, 50, 3)) {
+		for (const line of wrapText(input.note, 50, 2)) {
 			y += 44;
 			text(y, line, `font-family="${serif}" font-size="32" font-style="italic" fill="#e7cf8f"`);
 		}

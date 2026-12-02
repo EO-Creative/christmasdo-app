@@ -15,7 +15,7 @@ const indexHtml = `<!doctype html>
 		<meta property="og:title" content="Default title" />
 		<meta property="og:description" content="Default og description" />
 		<meta property="og:url" content="https://christmasdo.app/" />
-		<meta property="og:image" content="https://christmasdo.app/og-default.png" />
+		<meta property="og:image" content="https://christmasdo.app/og-default.jpg" />
 		<meta name="twitter:card" content="summary_large_image" />
 		<link rel="manifest" href="/manifest.webmanifest" />
 		<title>Christmas Do — plan your office Christmas party</title>
@@ -63,13 +63,13 @@ test("party pages carry party-specific, escaped link-preview tags", async () => 
 		const response = await app.request(`https://christmasdo.app${path}`, {}, { DB, ASSETS });
 		assert.equal(response.status, 200, path);
 		assert.match(response.headers.get("Content-Type"), /^text\/html/);
-		assert.equal(response.headers.get("Cache-Control"), "public, max-age=60");
+		assert.equal(response.headers.get("Cache-Control"), "no-cache");
 		assert.equal(response.headers.get("ETag"), null);
 		const html = await response.text();
 		assert.match(html, /<meta property="og:title" content="You&#39;re invited: Fish &amp; Chips &quot;Do&quot; &lt;b&gt;" \/>/);
 		assert.match(html, /<meta property="og:description" content="Fri 12 Dec · Manchester · Plan, vote and RSVP on Christmas Do" \/>/);
 		assert.match(html, new RegExp(`<meta property="og:url" content="https://christmasdo.app/p/${party.id}" />`));
-		assert.match(html, /<meta property="og:image" content="https:\/\/christmasdo.app\/og-default.png" \/>/);
+		assert.match(html, /<meta property="og:image" content="https:\/\/christmasdo.app\/og-default.jpg" \/>/);
 		assert.match(html, /<meta name="twitter:card" content="summary_large_image" \/>/);
 		assert.match(html, /<title>You’re invited: Fish &amp; Chips &quot;Do&quot; &lt;b&gt; · Christmas Do<\/title>/);
 		// Defaults are replaced, not duplicated; the rest of the document is untouched.
@@ -119,6 +119,21 @@ test("a failing database still serves the app", async () => {
 		const response = await app.request(`https://christmasdo.app/p/${missingParty}`, {}, { DB, ASSETS: fakeAssets() });
 		assert.equal(response.status, 200);
 		assert.equal(await response.text(), indexHtml);
+	} finally {
+		console.error = originalError;
+	}
+});
+
+test("a failing ASSETS binding returns a plain-text 503, not JSON", async () => {
+	const ASSETS = { async fetch() { throw new Error("assets down"); } };
+	const originalError = console.error;
+	console.error = () => {};
+	try {
+		const response = await app.request(`https://christmasdo.app/p/${missingParty}`, {}, { DB: createTestD1(), ASSETS });
+		assert.equal(response.status, 503);
+		assert.match(response.headers.get("Content-Type"), /^text\/plain/);
+		assert.equal(response.headers.get("Cache-Control"), "no-store");
+		assert.match(await response.text(), /briefly unavailable/);
 	} finally {
 		console.error = originalError;
 	}

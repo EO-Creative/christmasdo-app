@@ -13,6 +13,7 @@ import { readStorage, writeStorage } from "../lib/storage";
 import { partyInviteUrl } from "../party/links";
 import { usePartyContext } from "../party/party-context";
 import { buildInviteSvg, downloadBlob, INVITE_IMAGE_HEIGHT, INVITE_IMAGE_WIDTH, inviteFilename, svgToPngBlob } from "./invite-image";
+import { promptInstall, useInstallPrompt } from "./install-prompt";
 import { createQrMatrix } from "./qr";
 import { QrCode } from "./QrCode";
 import "./invite.css";
@@ -172,7 +173,7 @@ export function InviteTab() {
 						<div className="invite-template">
 							<div className="invite-template-header">
 								<label className="field-label" htmlFor="invite-chat-message">Slack or Teams message</label>
-								<button type="button" className="btn btn-ghost btn-sm" onClick={() => copy(chat, "Message")}>Copy</button>
+								<button type="button" className="btn btn-ghost btn-sm" onClick={() => copy(chat, "Message")} aria-label="Copy the Slack or Teams message">Copy</button>
 							</div>
 							<textarea id="invite-chat-message" className="input invite-textarea" readOnly rows={8} value={chat}
 								onFocus={(event) => event.currentTarget.select()} />
@@ -181,7 +182,7 @@ export function InviteTab() {
 						<div className="invite-template">
 							<div className="invite-template-header">
 								<label className="field-label" htmlFor="invite-email-subject">Email subject</label>
-								<button type="button" className="btn btn-ghost btn-sm" onClick={() => copy(email.subject, "Subject")}>Copy</button>
+								<button type="button" className="btn btn-ghost btn-sm" onClick={() => copy(email.subject, "Subject")} aria-label="Copy the email subject">Copy</button>
 							</div>
 							<input id="invite-email-subject" className="input" readOnly value={email.subject}
 								onFocus={(event) => event.currentTarget.select()} />
@@ -190,7 +191,7 @@ export function InviteTab() {
 						<div className="invite-template">
 							<div className="invite-template-header">
 								<label className="field-label" htmlFor="invite-email-body">Email body</label>
-								<button type="button" className="btn btn-ghost btn-sm" onClick={() => copy(email.body, "Email")}>Copy</button>
+								<button type="button" className="btn btn-ghost btn-sm" onClick={() => copy(email.body, "Email")} aria-label="Copy the email body">Copy</button>
 							</div>
 							<textarea id="invite-email-body" className="input invite-textarea" readOnly rows={10} value={email.body}
 								onFocus={(event) => event.currentTarget.select()} />
@@ -208,42 +209,15 @@ export function InviteTab() {
 	);
 }
 
-/** Chrome/Edge/Android fire this before offering installation. Not in the DOM typings yet. */
-interface BeforeInstallPromptEvent extends Event {
-	prompt: () => Promise<void>;
-	userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
-}
-
 /** "Add to home screen" tip, with a real Install button where the browser supports it. */
 function InstallCard() {
-	const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
-	const [installed, setInstalled] = useState(() => window.matchMedia?.("(display-mode: standalone)").matches ?? false);
-
-	useEffect(() => {
-		const onPrompt = (event: Event) => {
-			event.preventDefault();
-			setInstallEvent(event as BeforeInstallPromptEvent);
-		};
-		const onInstalled = () => {
-			setInstalled(true);
-			setInstallEvent(null);
-		};
-		window.addEventListener("beforeinstallprompt", onPrompt);
-		window.addEventListener("appinstalled", onInstalled);
-		return () => {
-			window.removeEventListener("beforeinstallprompt", onPrompt);
-			window.removeEventListener("appinstalled", onInstalled);
-		};
-	}, []);
-
+	const { event: installEvent, installed } = useInstallPrompt();
 	if (installed) return null;
 
-	const install = async () => {
-		if (!installEvent) return;
-		await installEvent.prompt();
-		const choice = await installEvent.userChoice;
-		if (choice.outcome === "accepted") setInstalled(true);
-		setInstallEvent(null);
+	const install = () => {
+		promptInstall().catch(() => {
+			// Dismissed or no longer available: the tip stays visible.
+		});
 	};
 
 	return (

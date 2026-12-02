@@ -16,9 +16,19 @@ import type { AppEnv } from "../types.ts";
 export const invitePreviewRoutes = new Hono<AppEnv>();
 
 async function fetchIndexHtml(c: Context<AppEnv>): Promise<Response> {
-	if (!c.env.ASSETS) return c.text("Static assets are not configured.", 503);
-	// "/" rather than "/index.html": the assets layer redirects /index.html to / (html_handling).
-	return c.env.ASSETS.fetch(new Request(new URL("/", c.req.url), { headers: { Accept: "text/html" } }));
+	const unavailable = () => {
+		c.header("Cache-Control", "no-store");
+		c.header("Retry-After", "5");
+		return c.text("Christmas Do is briefly unavailable. Please refresh in a moment.", 503);
+	};
+	if (!c.env.ASSETS) return unavailable();
+	try {
+		// "/" rather than "/index.html": the assets layer redirects /index.html to / (html_handling).
+		return await c.env.ASSETS.fetch(new Request(new URL("/", c.req.url), { headers: { Accept: "text/html" } }));
+	} catch (error) {
+		console.error(error);
+		return unavailable();
+	}
 }
 
 async function serveInvitePage(c: Context<AppEnv>): Promise<Response> {

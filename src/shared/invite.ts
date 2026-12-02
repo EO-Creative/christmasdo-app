@@ -7,7 +7,7 @@
  */
 
 export const SITE_ORIGIN = "https://christmasdo.app";
-export const OG_IMAGE_URL = `${SITE_ORIGIN}/og-default.png`;
+export const OG_IMAGE_URL = `${SITE_ORIGIN}/og-default.jpg`;
 export const OG_IMAGE_WIDTH = 1200;
 export const OG_IMAGE_HEIGHT = 630;
 export const OG_IMAGE_ALT = "Christmas Do: plan, vote and RSVP for your office Christmas party";
@@ -135,6 +135,7 @@ export function renderInviteMetaTags(meta: InviteMeta): string {
 		property("og:description", meta.description),
 		property("og:url", meta.url),
 		property("og:image", meta.image),
+		property("og:image:type", "image/jpeg"),
 		property("og:image:width", String(OG_IMAGE_WIDTH)),
 		property("og:image:height", String(OG_IMAGE_HEIGHT)),
 		property("og:image:alt", meta.imageAlt),
@@ -181,6 +182,9 @@ export interface EmailMessage {
 	body: string;
 }
 
+/** Keeps mailto: URLs comfortably under the ~2,000 character limit some mail apps enforce. */
+export const MAX_EMAIL_NOTE_CHARS = 300;
+
 export function buildEmailMessage({ party, url, note }: InviteMessageInput): EmailMessage {
 	const name = cleanInviteText(party.name);
 	const whenWhere = inviteWhenWhere(party, { time: false });
@@ -191,7 +195,7 @@ export function buildEmailMessage({ party, url, note }: InviteMessageInput): Ema
 		`You're invited to ${name}! 🎄`,
 		"",
 		...detailLines(party),
-		...(note ? ["", cleanInviteText(note, 1000)] : []),
+		...(note ? ["", cleanInviteText(note, MAX_EMAIL_NOTE_CHARS)] : []),
 		"",
 		"Open the link to join the party, suggest and vote on venues, and let us know if you can make it:",
 		url,

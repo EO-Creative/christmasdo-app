@@ -23,8 +23,8 @@ export function injectHeadTagsString(html: string, tags: string): string {
 function rewrittenHeaders(source: Headers): Headers {
 	const headers = new Headers();
 	headers.set("Content-Type", source.get("Content-Type") ?? "text/html; charset=utf-8");
-	// Party names and dates can change; let unfurlers and browsers re-check soon.
-	headers.set("Cache-Control", "public, max-age=60");
+	// Revalidate every time: party details change, and stale HTML could point at deleted bundles after a deploy.
+	headers.set("Cache-Control", "no-cache");
 	headers.set("X-Content-Type-Options", "nosniff");
 	return headers;
 }

@@ -59,7 +59,7 @@ test("buildInviteMeta uses only name, date and area", () => {
 	assert.equal(meta.ogTitle, "You're invited: Acme Christmas Do");
 	assert.equal(meta.description, "Fri 12 Dec · Manchester · Plan, vote and RSVP on Christmas Do");
 	assert.equal(meta.url, `https://example.test/p/${party.id}`);
-	assert.equal(meta.image, "https://christmasdo.app/og-default.png");
+	assert.equal(meta.image, "https://christmasdo.app/og-default.jpg");
 	assert.doesNotMatch(JSON.stringify(meta), /secret|nope/);
 });
 
@@ -105,6 +105,13 @@ test("chat and email templates include details, the link and the note only when 
 	assert.equal(email.subject, "You're invited: Acme Christmas Do");
 	assert.match(email.body, /Date to be decided/);
 	assert.match(email.body, /Area to be decided/);
+});
+
+test("email notes are capped so mailto links stay short", () => {
+	const email = buildEmailMessage({ party, url: inviteUrl(party.id), note: "Mince pies! ".repeat(200) });
+	assert.ok(email.body.includes("…"));
+	const length = buildMailtoUrl(email).length;
+	assert.ok(length < 2000, `mailto length ${length}`);
 });
 
 test("mailto and WhatsApp URLs are fully encoded", () => {
