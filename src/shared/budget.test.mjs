@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-	budgetUsage, computeBalances, isExpenseCategory, isValidAmountPence, perHead, settleUp, splitEqually, sumPence, totalsByCategory,
+	budgetUsage, computeBalances, remainderOffset, isExpenseCategory, isValidAmountPence, perHead, settleUp, splitEqually, sumPence, totalsByCategory,
 } from "./budget.ts";
 
 test("splitEqually gives the remainder pennies to the first people in order", () => {
@@ -27,6 +27,28 @@ test("splitEqually always sums exactly and differs by at most a penny", () => {
 		}
 	}
 	assert.equal(sumPence(splitEqually(10_000_000, Array.from({ length: 199 }, (_, index) => `m${index}`)).map((s) => s.sharePence)), 10_000_000);
+});
+
+test("splitEqually rotates remainder pennies from the offset, wrapping round", () => {
+	assert.deepEqual(splitEqually(1001, ["a", "b", "c"], 1).map((share) => share.sharePence), [333, 334, 334]);
+	assert.deepEqual(splitEqually(1001, ["a", "b", "c"], 2).map((share) => share.sharePence), [334, 333, 334]);
+	assert.deepEqual(splitEqually(1001, ["a", "b", "c"], 5).map((share) => share.sharePence), [334, 333, 334]);
+	assert.deepEqual(splitEqually(1000, ["a", "b", "c"], 2).map((share) => [share.memberId, share.sharePence]), [["a", 333], ["b", 333], ["c", 334]]);
+	for (let offset = -3; offset < 8; offset++) {
+		assert.equal(sumPence(splitEqually(1234, ["a", "b", "c", "d", "e"], offset).map((share) => share.sharePence)), 1234);
+	}
+});
+
+test("remainderOffset is deterministic, in range and spreads across people", () => {
+	assert.equal(remainderOffset("abc", 0), 0);
+	assert.equal(remainderOffset("abc", 7), remainderOffset("abc", 7));
+	const seen = new Set();
+	for (let index = 0; index < 200; index++) {
+		const offset = remainderOffset(`expense-${index}`, 5);
+		assert.ok(Number.isInteger(offset) && offset >= 0 && offset < 5);
+		seen.add(offset);
+	}
+	assert.equal(seen.size, 5);
 });
 
 test("splitEqually rejects bad input", () => {

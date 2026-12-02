@@ -57,16 +57,36 @@ export interface Share {
 
 /**
  * Splits `amountPence` equally between `memberIds` (already in a stable order). Everyone gets
- * floor(amount / n); the remainder r < n is handed out one penny each to the first r members.
- * The result always sums exactly to `amountPence`.
+ * floor(amount / n); the remainder r < n is handed out one penny each to r consecutive members
+ * starting at index `offset` (wrapping round), so the same person does not always pay the extra.
+ * The result is returned in `memberIds` order and always sums exactly to `amountPence`.
  */
-export function splitEqually(amountPence: number, memberIds: readonly string[]): Share[] {
+export function splitEqually(amountPence: number, memberIds: readonly string[], offset = 0): Share[] {
 	if (!Number.isSafeInteger(amountPence) || amountPence < 0) throw new RangeError("amountPence must be a non-negative integer.");
 	if (memberIds.length === 0) throw new RangeError("Split between at least one person.");
 	if (new Set(memberIds).size !== memberIds.length) throw new RangeError("Each person can only appear once in a split.");
 	const base = Math.floor(amountPence / memberIds.length);
 	const remainder = amountPence - base * memberIds.length;
-	return memberIds.map((memberId, index) => ({ memberId, sharePence: base + (index < remainder ? 1 : 0) }));
+	const count = memberIds.length;
+	const start = ((Math.trunc(offset) % count) + count) % count;
+	return memberIds.map((memberId, index) => ({
+		memberId,
+		sharePence: base + ((index - start + count) % count < remainder ? 1 : 0),
+	}));
+}
+
+/**
+ * A deterministic start index in [0, people) derived from `seed` (an expense id), used to rotate which
+ * people get remainder pennies. 32-bit FNV-1a; returns 0 for no people.
+ */
+export function remainderOffset(seed: string, people: number): number {
+	if (people <= 0) return 0;
+	let hash = 0x811c9dc5;
+	for (let index = 0; index < seed.length; index++) {
+		hash ^= seed.charCodeAt(index);
+		hash = Math.imul(hash, 0x01000193) >>> 0;
+	}
+	return hash % people;
 }
 
 export function sumPence(values: Iterable<number>): number {

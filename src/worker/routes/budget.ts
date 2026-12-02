@@ -5,7 +5,7 @@
  *   POST   /expenses                 member: add an expense (paid by anyone in the party)
  *   PUT    /expenses/:expenseId      the member who added it, or the organiser: replace it
  *   DELETE /expenses/:expenseId      the member who added it, or the organiser
- *   POST   /payments                 member: record a settle-up ("Alex paid Sam £20")
+ *   POST   /payments                 payer, payee or organiser: record a settle-up; idempotent per requestId
  *   DELETE /payments/:paymentId      whoever recorded it, either person involved, or the organiser
  *   POST   /plan                     organiser: add a planned line
  *   PUT    /plan/:lineId             organiser: replace a planned line
@@ -19,7 +19,7 @@ import { getMember, isAdmin, requireAdmin, requireMember, requireParty } from ".
 import { isValidUuid, requiredText } from "../lib/validation.ts";
 import {
 	computeBalances, isExpenseCategory, isExpenseSplitMode, isValidAmountPence, MAX_AMOUNT_PENCE, MAX_EXPENSES_PER_PARTY,
-	MAX_PAYMENTS_PER_PARTY, MAX_PLAN_LINES_PER_PARTY, perHead, settleUp, splitEqually, sumPence, totalsByCategory,
+	MAX_PAYMENTS_PER_PARTY, MAX_PLAN_LINES_PER_PARTY, perHead, remainderOffset, settleUp, splitEqually, sumPence, totalsByCategory,
 	type ExpenseCategory, type ExpenseSplitMode, type Share,
 } from "../../shared/budget.ts";
 
@@ -70,12 +70,23 @@ interface ExpenseInput {
 	shares: Share[];
 }
 
+function toPaymentDto(row: PaymentRow) {
+	return {
+		id: row.id,
+		fromMemberId: row.from_member_id,
+		toMemberId: row.to_member_id,
+		amountPence: row.amount_pence,
+		createdByMemberId: row.created_by_member_id,
+		createdAt: row.created_at,
+	};
+}
+
 const partyIdOf = (c: Context<AppEnv>): string => c.req.param("partyId") ?? "";
 
-/** Party members in their stable order (join time, then id) — the order equal-split pennies follow. */
+/** Party members in their stable order (join time, then insertion order) — the order equal-split pennies follow. */
 async function listMemberIds(db: D1Database, partyId: string): Promise<string[]> {
 	const { results } = await db.prepare(
-		"SELECT id FROM party_members WHERE party_id = ? ORDER BY created_at ASC, id ASC LIMIT ?",
+		"SELECT id FROM party_members WHERE party_id = ? ORDER BY created_at ASC, rowid ASC LIMIT ?",
 	).bind(partyId, MAX_PARTY_MEMBERS).all<Pick<PartyMemberRow, "id">>();
 	return results.map((row) => row.id);
 }
@@ -95,7 +106,7 @@ function parseMemberRef(value: unknown, memberIds: ReadonlySet<string>, label: s
 }
 
 /** Validates an expense body against the party's current members and resolves its shares. */
-function parseExpense(body: Record<string, unknown>, orderedMemberIds: readonly string[]): ExpenseInput {
+function parseExpense(body: Record<string, unknown>, orderedMemberIds: readonly string[], expenseId: string): ExpenseInput {
 	rejectUnknownKeys(body, ["description", "amountPence", "category", "paidByMemberId", "splitMode", "memberIds", "shares"]);
 	const memberIds = new Set(orderedMemberIds);
 	const description = requiredText(body.description, "Description", { max: 100 });
@@ -118,7 +129,9 @@ function parseExpense(body: Record<string, unknown>, orderedMemberIds: readonly 
 			if (picked.has(id)) throw apiError(400, "Each person can only appear once in the split.");
 			picked.add(id);
 		}
-		shares = splitEqually(amountPence, orderedMemberIds.filter((id) => picked.has(id)));
+		const sharers = orderedMemberIds.filter((id) => picked.has(id));
+		// Rotate who gets remainder pennies by expense, so the earliest joiner does not always pay extra.
+		shares = splitEqually(amountPence, sharers, remainderOffset(expenseId, sharers.length));
 	} else {
 		if (body.memberIds !== undefined) throw apiError(400, "Use shares (not memberIds) for an exact split.");
 		const raw = body.shares;
@@ -161,9 +174,12 @@ function insertShareStatements(db: D1Database, expenseId: string, shares: readon
 async function runBatch(db: D1Database, statements: D1PreparedStatement[]): Promise<D1Result[]> {
 	try {
 		return await db.batch(statements);
-	} catch {
-		// Almost always a foreign key: someone in the expense left the party a moment ago.
-		throw apiError(409, "Someone in this expense just left the party. Refresh and try again.");
+	} catch (error) {
+		// A foreign key failure means someone in the expense or payment left the party a moment ago.
+		if (error instanceof Error && /FOREIGN KEY constraint failed/i.test(error.message)) {
+			throw apiError(409, "Someone in this expense or payment just left the party. Refresh and try again.");
+		}
+		throw error;
 	}
 }
 
@@ -190,18 +206,21 @@ budgetRoutes.get("/", async (c) => {
 	const db = requireDb(c);
 	const party = await requireParty(c, partyIdOf(c));
 	await requireMember(c, party.id);
-	const [memberIds, expenses, shares, payments, plan] = await Promise.all([
-		listMemberIds(db, party.id),
+	// One batch = one consistent snapshot (separate reads could see an expense without its shares).
+	const [memberRows, expenses, shares, payments, plan] = await db.batch<unknown>([
+		db.prepare("SELECT id FROM party_members WHERE party_id = ? ORDER BY created_at ASC, rowid ASC LIMIT ?")
+			.bind(party.id, MAX_PARTY_MEMBERS),
 		db.prepare("SELECT * FROM expenses WHERE party_id = ? ORDER BY created_at DESC, id ASC LIMIT ?")
-			.bind(party.id, MAX_EXPENSES_PER_PARTY).all<ExpenseRow>(),
+			.bind(party.id, MAX_EXPENSES_PER_PARTY),
 		db.prepare(`SELECT s.expense_id, s.member_id, s.share_pence FROM expense_shares s
 			JOIN expenses e ON e.id = s.expense_id JOIN party_members m ON m.id = s.member_id
-			WHERE e.party_id = ? ORDER BY m.created_at ASC, m.id ASC`).bind(party.id).all<ShareRow>(),
+			WHERE e.party_id = ? ORDER BY m.created_at ASC, m.rowid ASC`).bind(party.id),
 		db.prepare("SELECT * FROM payments WHERE party_id = ? ORDER BY created_at DESC, id ASC LIMIT ?")
-			.bind(party.id, MAX_PAYMENTS_PER_PARTY).all<PaymentRow>(),
+			.bind(party.id, MAX_PAYMENTS_PER_PARTY),
 		db.prepare("SELECT * FROM budget_plan WHERE party_id = ? ORDER BY created_at ASC, id ASC LIMIT ?")
-			.bind(party.id, MAX_PLAN_LINES_PER_PARTY).all<PlanRow>(),
-	]);
+			.bind(party.id, MAX_PLAN_LINES_PER_PARTY),
+	]) as [D1Result<Pick<PartyMemberRow, "id">>, D1Result<ExpenseRow>, D1Result<ShareRow>, D1Result<PaymentRow>, D1Result<PlanRow>];
+	const memberIds = memberRows.results.map((row) => row.id);
 
 	const sharesByExpense = new Map<string, Share[]>();
 	for (const row of shares.results) {
@@ -226,14 +245,7 @@ budgetRoutes.get("/", async (c) => {
 			unallocatedPence: row.amount_pence - sumPence(expenseShares.map((share) => share.sharePence)),
 		};
 	});
-	const paymentDtos = payments.results.map((row) => ({
-		id: row.id,
-		fromMemberId: row.from_member_id,
-		toMemberId: row.to_member_id,
-		amountPence: row.amount_pence,
-		createdByMemberId: row.created_by_member_id,
-		createdAt: row.created_at,
-	}));
+	const paymentDtos = payments.results.map(toPaymentDto);
 	const balances = computeBalances(memberIds, expenseDtos, paymentDtos);
 	const spentPence = sumPence(expenseDtos.map((expense) => expense.amountPence));
 
@@ -261,8 +273,8 @@ budgetRoutes.post("/expenses", async (c) => {
 	const db = requireDb(c);
 	const member = await requireMember(c, partyIdOf(c));
 	const body = await readJsonObject(c, { maxBytes: 32_768, invalidMessage: "The expense must be sent as JSON." });
-	const input = parseExpense(body, await listMemberIds(db, member.party_id));
 	const id = crypto.randomUUID();
+	const input = parseExpense(body, await listMemberIds(db, member.party_id), id);
 	const now = Date.now();
 	const [inserted] = await runBatch(db, [
 		db.prepare(`INSERT INTO expenses (id, party_id, description, amount_pence, paid_by_member_id, category, split_mode,
@@ -282,7 +294,7 @@ budgetRoutes.put("/expenses/:expenseId", async (c) => {
 	const db = requireDb(c);
 	const { party, expense } = await requireEditableExpense(c);
 	const body = await readJsonObject(c, { maxBytes: 32_768, invalidMessage: "The expense must be sent as JSON." });
-	const input = parseExpense(body, await listMemberIds(db, party.id));
+	const input = parseExpense(body, await listMemberIds(db, party.id), expense.id);
 	const now = Date.now();
 	const [updated] = await runBatch(db, [
 		db.prepare(`UPDATE expenses SET description = ?, amount_pence = ?, paid_by_member_id = ?, category = ?, split_mode = ?,
@@ -307,25 +319,51 @@ budgetRoutes.delete("/expenses/:expenseId", async (c) => {
 
 budgetRoutes.post("/payments", async (c) => {
 	const db = requireDb(c);
-	const member = await requireMember(c, partyIdOf(c));
+	const party = await requireParty(c, partyIdOf(c));
+	const [admin, member] = await Promise.all([isAdmin(c, party), getMember(c, party.id)]);
+	if (!admin && !member) throw apiError(403, "Join this party first.");
 	const body = await readJsonObject(c, { maxBytes: 2048, invalidMessage: "The payment must be sent as JSON." });
-	rejectUnknownKeys(body, ["fromMemberId", "toMemberId", "amountPence"]);
-	const memberIds = new Set(await listMemberIds(db, member.party_id));
+	rejectUnknownKeys(body, ["fromMemberId", "toMemberId", "amountPence", "requestId"]);
+	const memberIds = new Set(await listMemberIds(db, party.id));
 	const fromMemberId = parseMemberRef(body.fromMemberId, memberIds, "paid");
 	const toMemberId = parseMemberRef(body.toMemberId, memberIds, "was paid");
 	if (fromMemberId === toMemberId) throw apiError(400, "Someone cannot pay themselves.");
+	if (!admin && member?.id !== fromMemberId && member?.id !== toMemberId) {
+		throw apiError(403, "Only the two people involved, or the organiser, can record this payment.");
+	}
 	const amountPence = parseAmount(body.amountPence, "The payment");
+	let requestId: string | null = null;
+	if (body.requestId !== undefined && body.requestId !== null) {
+		if (!isValidUuid(body.requestId)) throw apiError(400, "The payment request id is invalid.");
+		requestId = body.requestId.toLowerCase();
+	}
+
 	const id = crypto.randomUUID();
 	const now = Date.now();
+	const createdBy = member?.id ?? null;
 	const [inserted] = await runBatch(db, [
-		db.prepare(`INSERT INTO payments (id, party_id, from_member_id, to_member_id, amount_pence, created_by_member_id, created_at)
-			SELECT ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM payments WHERE party_id = ?) < ?`).bind(
-			id, member.party_id, fromMemberId, toMemberId, amountPence, member.id, now, member.party_id, MAX_PAYMENTS_PER_PARTY,
+		// ON CONFLICT makes a repeated requestId (double tap, or both people tapping) a no-op.
+		db.prepare(`INSERT INTO payments (id, party_id, from_member_id, to_member_id, amount_pence, created_by_member_id, request_id, created_at)
+			SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM payments WHERE party_id = ?) < ?
+			ON CONFLICT (party_id, request_id) DO NOTHING`).bind(
+			id, party.id, fromMemberId, toMemberId, amountPence, createdBy, requestId, now, party.id, MAX_PAYMENTS_PER_PARTY,
 		),
 	]);
-	if (inserted.meta.changes === 0) throw apiError(409, `This party has reached ${MAX_PAYMENTS_PER_PARTY} recorded payments.`);
 	noStore(c);
-	return c.json({ payment: { id, fromMemberId, toMemberId, amountPence, createdByMemberId: member.id, createdAt: now } }, 201);
+	if (inserted.meta.changes === 0) {
+		const existing = requestId
+			? await db.prepare("SELECT * FROM payments WHERE party_id = ? AND request_id = ?").bind(party.id, requestId).first<PaymentRow>()
+			: null;
+		if (!existing) throw apiError(409, `This party has reached ${MAX_PAYMENTS_PER_PARTY} recorded payments.`);
+		if (existing.from_member_id !== fromMemberId || existing.to_member_id !== toMemberId || existing.amount_pence !== amountPence) {
+			throw apiError(409, "That payment request was already used for a different payment.");
+		}
+		return c.json({ payment: toPaymentDto(existing), alreadyRecorded: true }, 200);
+	}
+	return c.json({
+		payment: toPaymentDto({ id, from_member_id: fromMemberId, to_member_id: toMemberId, amount_pence: amountPence, created_by_member_id: createdBy, created_at: now }),
+		alreadyRecorded: false,
+	}, 201);
 });
 
 budgetRoutes.delete("/payments/:paymentId", async (c) => {

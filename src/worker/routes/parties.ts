@@ -229,8 +229,8 @@ partyRoutes.delete("/:partyId/members/:memberId", async (c) => {
 	const party = await requireParty(c, c.req.param("partyId"));
 	const memberId = c.req.param("memberId");
 	if (!isValidUuid(memberId)) throw apiError(400, "The member id is invalid.");
-	const target = await db.prepare("SELECT id, added_by_organiser FROM party_members WHERE id = ? AND party_id = ?")
-		.bind(memberId, party.id).first<Pick<PartyMemberRow, "id"> & { added_by_organiser: number }>();
+	const target = await db.prepare("SELECT id, name, added_by_organiser FROM party_members WHERE id = ? AND party_id = ?")
+		.bind(memberId, party.id).first<Pick<PartyMemberRow, "id" | "name"> & { added_by_organiser: number }>();
 	if (!target) throw apiError(404, "That person is not part of this party.");
 
 	const [admin, caller] = await Promise.all([isAdmin(c, party), getMember(c, party.id)]);
@@ -242,6 +242,14 @@ partyRoutes.delete("/:partyId/members/:memberId", async (c) => {
 		return c.json({ ok: true });
 	}
 
-	await db.prepare("DELETE FROM party_members WHERE id = ? AND party_id = ?").bind(target.id, party.id).run();
+	try {
+		await db.prepare("DELETE FROM party_members WHERE id = ? AND party_id = ?").bind(target.id, party.id).run();
+	} catch (error) {
+		// Feature tables (budget expenses/payments, Secret Santa draws) use NO ACTION foreign keys that block removal.
+		if (error instanceof Error && /FOREIGN KEY constraint failed/i.test(error.message)) {
+			throw apiError(409, `${target.name} can’t be removed yet: they’re still part of budget expenses or payments, or a drawn Secret Santa. Take them out of those expenses and payments (or reset the draw) first.`);
+		}
+		throw error;
+	}
 	return c.json({ ok: true });
 });

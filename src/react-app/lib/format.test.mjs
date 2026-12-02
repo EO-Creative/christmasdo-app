@@ -26,6 +26,18 @@ test("money parses typed amounts to pence and formats them back", () => {
 	assert.equal(parseMoneyToPence("-4"), undefined);
 	assert.equal(parseMoneyToPence("4.555"), undefined);
 	assert.equal(parseMoneyToPence("abc"), undefined);
+	// Commas: thousands grouping only when correctly grouped; otherwise a single decimal comma.
+	assert.equal(parseMoneyToPence("12,50"), 1250);
+	assert.equal(parseMoneyToPence("12,5"), 1250);
+	assert.equal(parseMoneyToPence("€ 3,99"), 399);
+	assert.equal(parseMoneyToPence("1,234"), 123400);
+	assert.equal(parseMoneyToPence("12,345,678"), undefined); // grouped, but over 7 digits
+	assert.equal(parseMoneyToPence("1,234,567.89"), 123456789);
+	assert.equal(parseMoneyToPence("1,23,456"), undefined);
+	assert.equal(parseMoneyToPence("12,500.5"), 1250050);
+	assert.equal(parseMoneyToPence("12,50.00"), undefined);
+	assert.equal(parseMoneyToPence("1,2,3"), undefined);
+	assert.equal(parseMoneyToPence(","), undefined);
 	assert.equal(formatMoney(4500), "£45");
 	assert.equal(formatMoney(4550), "£45.50");
 	assert.equal(penceToInput(4550), "45.50");

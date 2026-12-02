@@ -6,8 +6,10 @@ CREATE TABLE expenses (
 	party_id TEXT NOT NULL REFERENCES parties(id) ON DELETE CASCADE,
 	description TEXT NOT NULL CHECK (length(description) BETWEEN 1 AND 100),
 	amount_pence INTEGER NOT NULL CHECK (amount_pence > 0 AND amount_pence <= 10000000),
-	-- If the payer leaves the party their expenses go too (their credit cannot be settled any more).
-	paid_by_member_id TEXT NOT NULL REFERENCES party_members(id) ON DELETE CASCADE,
+	-- No ON DELETE action: someone with expenses, shares or payments cannot be removed from the party
+	-- (that would silently erase money). NO ACTION (not RESTRICT) is checked at statement end, so
+	-- deleting the whole party still cascades through parties → expenses/payments and party_members.
+	paid_by_member_id TEXT NOT NULL REFERENCES party_members(id),
 	category TEXT NOT NULL CHECK (category IN ('venue', 'food', 'drinks', 'activity', 'deposit', 'gifts', 'transport', 'other')),
 	split_mode TEXT NOT NULL CHECK (split_mode IN ('equal', 'exact')),
 	created_by_member_id TEXT REFERENCES party_members(id) ON DELETE SET NULL,
@@ -17,11 +19,10 @@ CREATE TABLE expenses (
 
 CREATE INDEX expenses_by_party ON expenses(party_id, created_at);
 
--- Resolved per-member shares. When written they always sum exactly to the expense amount; a share
--- disappears if its member leaves, which the API reports as "unallocated" on that expense.
+-- Resolved per-member shares. When written they always sum exactly to the expense amount.
 CREATE TABLE expense_shares (
 	expense_id TEXT NOT NULL REFERENCES expenses(id) ON DELETE CASCADE,
-	member_id TEXT NOT NULL REFERENCES party_members(id) ON DELETE CASCADE,
+	member_id TEXT NOT NULL REFERENCES party_members(id),
 	share_pence INTEGER NOT NULL CHECK (share_pence >= 0 AND share_pence <= 10000000),
 	PRIMARY KEY (expense_id, member_id)
 );
@@ -32,12 +33,15 @@ CREATE INDEX expense_shares_by_member ON expense_shares(member_id);
 CREATE TABLE payments (
 	id TEXT PRIMARY KEY NOT NULL,
 	party_id TEXT NOT NULL REFERENCES parties(id) ON DELETE CASCADE,
-	from_member_id TEXT NOT NULL REFERENCES party_members(id) ON DELETE CASCADE,
-	to_member_id TEXT NOT NULL REFERENCES party_members(id) ON DELETE CASCADE,
+	from_member_id TEXT NOT NULL REFERENCES party_members(id),
+	to_member_id TEXT NOT NULL REFERENCES party_members(id),
 	amount_pence INTEGER NOT NULL CHECK (amount_pence > 0 AND amount_pence <= 10000000),
 	created_by_member_id TEXT REFERENCES party_members(id) ON DELETE SET NULL,
+	-- Client-generated idempotency key, so "Mark as paid" tapped twice (or by both people) records once.
+	request_id TEXT CHECK (request_id IS NULL OR length(request_id) = 36),
 	created_at INTEGER NOT NULL,
-	CHECK (from_member_id <> to_member_id)
+	CHECK (from_member_id <> to_member_id),
+	UNIQUE (party_id, request_id)
 );
 
 CREATE INDEX payments_by_party ON payments(party_id, created_at);

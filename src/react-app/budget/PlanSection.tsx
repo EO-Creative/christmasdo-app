@@ -17,6 +17,7 @@ export function PlanSection({ data, money, onChanged }: PlanSectionProps) {
 	const [editing, setEditing] = useState<PlanLine | "new" | null>(null);
 	const [busyId, setBusyId] = useState("");
 	const [status, setStatus] = useState("");
+	const [error, setError] = useState("");
 
 	const planned = new Map<ExpenseCategory, number>();
 	for (const line of data.plan) planned.set(line.category, (planned.get(line.category) ?? 0) + line.estimatedPence);
@@ -29,12 +30,13 @@ export function PlanSection({ data, money, onChanged }: PlanSectionProps) {
 		if (!window.confirm(`Remove “${line.label}” from the plan?`)) return;
 		setBusyId(line.id);
 		setStatus("");
+		setError("");
 		try {
 			await api(`/api/parties/${partyId}/budget/plan/${line.id}`, { method: "DELETE" });
 			await onChanged();
 			setStatus(`Removed “${line.label}”.`);
 		} catch (caught) {
-			setStatus(errorMessage(caught, "Could not remove that line."));
+			setError(errorMessage(caught, "Could not remove that line."));
 		} finally {
 			setBusyId("");
 		}
@@ -136,6 +138,7 @@ export function PlanSection({ data, money, onChanged }: PlanSectionProps) {
 				}} />
 			)}
 			{!isAdmin && <p className="field-hint">Only the organiser can change the plan.</p>}
+			{error && <p className="alert alert-error" role="alert">{error}</p>}
 			<p className="field-hint" role="status" aria-live="polite">{status}</p>
 		</section>
 	);
@@ -190,7 +193,7 @@ function PlanLineForm({ line, currency, onDone }: { line?: PlanLine; currency: s
 					</select>
 				</div>
 			</div>
-			<p className="field-error" role="alert">{error}</p>
+			{error && <p className="alert alert-error" role="alert">{error}</p>}
 			<div className="cluster">
 				<button type="submit" className="btn btn-primary btn-sm" disabled={saving}>{saving ? "Saving…" : line ? "Save line" : "Add to plan"}</button>
 				<button type="button" className="btn btn-ghost btn-sm" disabled={saving} onClick={() => void onDone()}>Cancel</button>

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import app from "./index.ts";
 import { createTestD1 } from "./test-support/sqlite-d1.mjs";
+import { remainderOffset, splitEqually } from "../shared/budget.ts";
 
 const organiserBrowser = "11111111-1111-4111-8111-111111111111";
 const samBrowser = "22222222-2222-4222-8222-222222222222";
@@ -38,12 +39,9 @@ async function setup(overrides = {}) {
 		assert.equal(response.status, 201, response.text);
 		return response.data.member;
 	};
-	// Distinct join timestamps so the stable member order is deterministic.
-	DB.sqlite.prepare("UPDATE party_members SET created_at = 1 WHERE id = ?").run(olivia.id);
+	// Member order is join time, then insertion order, so this is always Olivia, Sam, Jo.
 	const sam = await join(samBrowser, "Sam");
-	DB.sqlite.prepare("UPDATE party_members SET created_at = 2 WHERE id = ?").run(sam.id);
 	const jo = await join(joBrowser, "Jo");
-	DB.sqlite.prepare("UPDATE party_members SET created_at = 3 WHERE id = ?").run(jo.id);
 	const base = `/api/parties/${party.id}/budget`;
 	return { DB, party, adminToken, olivia, sam, jo, base };
 }
@@ -66,16 +64,16 @@ test("an empty budget returns zero totals and the party budget per head", async 
 	assert.equal(response.data.balances.length, 3);
 });
 
-test("equal splits store resolved shares with remainder pennies in member order, and balances settle", async () => {
+test("equal splits store resolved shares, rotating remainder pennies by expense, and balances settle", async () => {
 	const { DB, base, olivia, sam, jo } = await setup();
+	const browserOf = { [olivia.id]: organiserBrowser, [sam.id]: samBrowser, [jo.id]: joBrowser };
 	// Ask in a scrambled order: the stored order follows join order (Olivia, Sam, Jo).
 	const created = await call(DB, "POST", `${base}/expenses`, { browserId: samBrowser, body: equalExpense(sam.id, [jo.id, olivia.id, sam.id]) });
 	assert.equal(created.status, 201, created.text);
-	assert.deepEqual(created.data.expense.shares, [
-		{ memberId: olivia.id, sharePence: 334 },
-		{ memberId: sam.id, sharePence: 333 },
-		{ memberId: jo.id, sharePence: 333 },
-	]);
+	const expected = splitEqually(1000, [olivia.id, sam.id, jo.id], remainderOffset(created.data.expense.id, 3));
+	assert.deepEqual(created.data.expense.shares, expected);
+	assert.deepEqual(expected.map((share) => share.sharePence).sort(), [333, 333, 334]);
+	const owed = Object.fromEntries(expected.map((share) => [share.memberId, share.sharePence]));
 	const stored = DB.sqlite.prepare("SELECT SUM(share_pence) AS total FROM expense_shares").get();
 	assert.equal(stored.total, 1000);
 
@@ -84,17 +82,20 @@ test("equal splits store resolved shares with remainder pennies in member order,
 	assert.equal(budget.totals.perHeadPence, 333);
 	assert.deepEqual(budget.totals.byCategory, [{ category: "deposit", amountPence: 1000 }]);
 	const balance = Object.fromEntries(budget.balances.map((entry) => [entry.memberId, entry.balancePence]));
-	assert.deepEqual(balance, { [olivia.id]: -334, [sam.id]: 667, [jo.id]: -333 });
-	assert.deepEqual(budget.settleUp, [
-		{ fromMemberId: olivia.id, toMemberId: sam.id, amountPence: 334 },
-		{ fromMemberId: jo.id, toMemberId: sam.id, amountPence: 333 },
-	]);
+	assert.deepEqual(balance, { [olivia.id]: -owed[olivia.id], [sam.id]: 1000 - owed[sam.id], [jo.id]: -owed[jo.id] });
+	assert.deepEqual(
+		[...budget.settleUp].sort((first, second) => first.fromMemberId.localeCompare(second.fromMemberId)),
+		[
+			{ fromMemberId: olivia.id, toMemberId: sam.id, amountPence: owed[olivia.id] },
+			{ fromMemberId: jo.id, toMemberId: sam.id, amountPence: owed[jo.id] },
+		].sort((first, second) => first.fromMemberId.localeCompare(second.fromMemberId)),
+	);
 	assert.equal(budget.expenses[0].unallocatedPence, 0);
 	assert.equal(budget.expenses[0].createdByMemberId, sam.id);
 
 	// Recording the suggested payments settles everyone.
 	for (const transfer of budget.settleUp) {
-		const paid = await call(DB, "POST", `${base}/payments`, { browserId: joBrowser, body: transfer });
+		const paid = await call(DB, "POST", `${base}/payments`, { browserId: browserOf[transfer.fromMemberId], body: transfer });
 		assert.equal(paid.status, 201, paid.text);
 	}
 	const settled = (await call(DB, "GET", base, { browserId: joBrowser })).data;
@@ -191,8 +192,12 @@ test("editing and deleting: own expenses, or any as organiser", async () => {
 		body: equalExpense(jo.id, [olivia.id, jo.id], { description: "Bowling", category: "activity", amountPence: 3001 }),
 	});
 	assert.equal(bySam.status, 200, bySam.text);
-	const rows = DB.sqlite.prepare("SELECT member_id, share_pence FROM expense_shares WHERE expense_id = ? ORDER BY share_pence DESC").all(expenseId);
-	assert.deepEqual(rows.map((row) => ({ ...row })), [{ member_id: olivia.id, share_pence: 1501 }, { member_id: jo.id, share_pence: 1500 }]);
+	const rows = DB.sqlite.prepare("SELECT member_id, share_pence FROM expense_shares WHERE expense_id = ?").all(expenseId);
+	const expectedShares = splitEqually(3001, [olivia.id, jo.id], remainderOffset(expenseId, 2));
+	assert.deepEqual(
+		Object.fromEntries(rows.map((entry) => [entry.member_id, entry.share_pence])),
+		Object.fromEntries(expectedShares.map((share) => [share.memberId, share.sharePence])),
+	);
 	const row = DB.sqlite.prepare("SELECT description, category, amount_pence, paid_by_member_id FROM expenses WHERE id = ?").get(expenseId);
 	assert.deepEqual({ ...row }, { description: "Bowling", category: "activity", amount_pence: 3001, paid_by_member_id: jo.id });
 
@@ -286,19 +291,67 @@ test("plan lines are organiser-only and feed the planned total", async () => {
 	assert.equal((await call(DB, "DELETE", `${base}/plan/${lineId}`, { adminToken })).status, 404);
 });
 
-test("when someone leaves, their expenses go and lost shares show as unallocated while balances still sum to zero", async () => {
-	const { DB, base, adminToken, olivia, sam, jo } = await setup();
+test("people with budget records cannot be removed, so debts cannot be erased", async () => {
+	const { DB, base, adminToken, party, olivia, sam, jo } = await setup();
 	await call(DB, "POST", `${base}/expenses`, { browserId: samBrowser, body: equalExpense(sam.id, [olivia.id, sam.id, jo.id], { amountPence: 900 }) });
-	await call(DB, "POST", `${base}/expenses`, { browserId: joBrowser, body: equalExpense(jo.id, [jo.id, sam.id], { amountPence: 400 }) });
-	await call(DB, "POST", `${base}/payments`, { browserId: joBrowser, body: { fromMemberId: jo.id, toMemberId: sam.id, amountPence: 100 } });
+	const before = (await call(DB, "GET", base, { browserId: samBrowser })).data;
 
-	const removed = await call(DB, "DELETE", `/api/parties/${base.split("/")[3]}/members/${jo.id}`, { adminToken });
-	assert.equal(removed.status, 200, removed.text);
+	// Jo (a debtor) tries to leave; the organiser tries to remove Sam (the payer).
+	const leave = await call(DB, "DELETE", `/api/parties/${party.id}/members/${jo.id}`, { browserId: joBrowser });
+	assert.equal(leave.status, 409, leave.text);
+	assert.match(leave.data.error, /^Jo can’t be removed yet/);
+	const removePayer = await call(DB, "DELETE", `/api/parties/${party.id}/members/${sam.id}`, { adminToken });
+	assert.equal(removePayer.status, 409);
+	assert.match(removePayer.data.error, /^Sam/);
 
-	const budget = (await call(DB, "GET", base, { browserId: samBrowser })).data;
-	assert.equal(budget.expenses.length, 1, "Jo's own expense is gone");
-	assert.equal(budget.expenses[0].unallocatedPence, 300);
-	assert.equal(budget.payments.length, 0);
-	assert.equal(budget.balances.reduce((total, entry) => total + entry.balancePence, 0), 0);
-	assert.deepEqual(budget.settleUp, [{ fromMemberId: olivia.id, toMemberId: sam.id, amountPence: 300 }]);
+	const after = (await call(DB, "GET", base, { browserId: samBrowser })).data;
+	assert.deepEqual(after.balances, before.balances, "nothing was erased");
+	assert.equal(after.memberCount, 3);
+
+	// Payments block removal too.
+	await call(DB, "POST", `${base}/payments`, { browserId: organiserBrowser, body: { fromMemberId: olivia.id, toMemberId: sam.id, amountPence: 300 } });
+	await call(DB, "PUT", `${base}/expenses/${after.expenses[0].id}`, { adminToken, body: equalExpense(sam.id, [sam.id], { amountPence: 900 }) });
+	assert.equal((await call(DB, "DELETE", `/api/parties/${party.id}/members/${olivia.id}`, { adminToken })).status, 409);
+	// Jo is no longer in any expense or payment, so can now leave.
+	assert.equal((await call(DB, "DELETE", `/api/parties/${party.id}/members/${jo.id}`, { browserId: joBrowser })).status, 200);
+});
+
+test("deleting a whole party still cascades through budget records", async () => {
+	const { DB, base, adminToken, party, olivia, sam, jo } = await setup();
+	await call(DB, "POST", `${base}/expenses`, { browserId: samBrowser, body: equalExpense(sam.id, [olivia.id, sam.id, jo.id]) });
+	await call(DB, "POST", `${base}/payments`, { browserId: joBrowser, body: { fromMemberId: jo.id, toMemberId: sam.id, amountPence: 300 } });
+	await call(DB, "POST", `${base}/plan`, { adminToken, body: { label: "Venue", estimatedPence: 100, category: "venue" } });
+	await DB.prepare("DELETE FROM parties WHERE id = ?").bind(party.id).run();
+	for (const table of ["parties", "party_members", "expenses", "expense_shares", "payments", "budget_plan"]) {
+		assert.equal(DB.sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n, 0, `${table} emptied`);
+	}
+});
+
+test("payments: only the people involved or the organiser can record them, idempotently per requestId", async () => {
+	const { DB, base, adminToken, sam, jo } = await setup();
+	const transfer = { fromMemberId: jo.id, toMemberId: sam.id, amountPence: 1250 };
+	const thirdParty = await call(DB, "POST", `${base}/payments`, { browserId: organiserBrowser, body: transfer });
+	assert.equal(thirdParty.status, 403);
+	assert.match(thirdParty.data.error, /two people involved/);
+	assert.equal((await call(DB, "POST", `${base}/payments`, { adminToken, body: transfer })).status, 201, "organiser token may record");
+
+	const requestId = "77777777-7777-4777-8777-777777777777";
+	const first = await call(DB, "POST", `${base}/payments`, { browserId: joBrowser, body: { ...transfer, requestId } });
+	assert.equal(first.status, 201, first.text);
+	assert.equal(first.data.alreadyRecorded, false);
+	const second = await call(DB, "POST", `${base}/payments`, { browserId: samBrowser, body: { ...transfer, requestId } });
+	assert.equal(second.status, 200, second.text);
+	assert.equal(second.data.alreadyRecorded, true);
+	assert.equal(second.data.payment.id, first.data.payment.id);
+	const conflicting = await call(DB, "POST", `${base}/payments`, { browserId: samBrowser, body: { ...transfer, amountPence: 1, requestId } });
+	assert.equal(conflicting.status, 409);
+	assert.equal((await call(DB, "POST", `${base}/payments`, { browserId: samBrowser, body: { ...transfer, requestId: "nope" } })).status, 400);
+	assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM payments").get().n, 2);
+
+	// The same requestId in another party is independent.
+	const other = await setup();
+	const elsewhere = await call(other.DB, "POST", `${other.base}/payments`, {
+		browserId: joBrowser, body: { fromMemberId: other.jo.id, toMemberId: other.sam.id, amountPence: 5, requestId },
+	});
+	assert.equal(elsewhere.status, 201);
 });

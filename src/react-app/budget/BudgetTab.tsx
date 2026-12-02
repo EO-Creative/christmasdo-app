@@ -25,14 +25,14 @@ export function BudgetTab() {
 	const nameOf = memberNamer(members, me.id);
 
 	/** Runs a mutation with a per-item pending state, then reloads. */
-	const act = async (key: string, run: () => Promise<unknown>, success: string, failure: string) => {
+	const act = async <T,>(key: string, run: () => Promise<T>, success: string | ((result: T) => string), failure: string) => {
 		setBusy(key);
 		setActionError("");
 		setStatus("");
 		try {
-			await run();
+			const result = await run();
 			await reload();
-			setStatus(success);
+			setStatus(typeof success === "function" ? success(result) : success);
 		} catch (caught) {
 			setActionError(errorMessage(caught, failure));
 		} finally {
@@ -40,10 +40,15 @@ export function BudgetTab() {
 		}
 	};
 
-	const markPaid = (transfer: Transfer) => act(
+	const markPaid = (transfer: Transfer, budget: BudgetResponse) => act(
 		`transfer:${transfer.fromMemberId}:${transfer.toMemberId}`,
-		() => api(`/api/parties/${partyId}/budget/payments`, { method: "POST", json: transfer }),
-		`Recorded: ${nameOf(transfer.fromMemberId)} paid ${nameOf(transfer.toMemberId, "you")} ${money(transfer.amountPence)}. 🎉`,
+		async () => api<{ alreadyRecorded: boolean }>(`/api/parties/${partyId}/budget/payments`, {
+			method: "POST",
+			json: { ...transfer, requestId: await transferRequestId(transfer, budget) },
+		}),
+		(result) => result.alreadyRecorded
+			? "Someone already marked that one as paid. All up to date."
+			: `Recorded: ${nameOf(transfer.fromMemberId)} paid ${nameOf(transfer.toMemberId, "you")} ${money(transfer.amountPence)}. 🎉`,
 		"Could not record that payment.",
 	);
 
@@ -101,7 +106,7 @@ export function BudgetTab() {
 						<p className="budget-muted">{data.expenses.length === 0 ? "Nothing to settle yet." : "Everyone’s square. Merry Christmas! 🎄"}</p>
 					) : (
 						<>
-							<p className="card-lead">The fewest payments that square everyone up. Tap “Mark as paid” once the money has changed hands.</p>
+							<p className="card-lead">The fewest payments that square everyone up. Whoever paid or got paid taps “Mark as paid” once the money has changed hands.</p>
 							<ul className="budget-transfers">
 								{data.settleUp.map((transfer) => {
 									const key = `transfer:${transfer.fromMemberId}:${transfer.toMemberId}`;
@@ -114,10 +119,12 @@ export function BudgetTab() {
 												<strong>{nameOf(transfer.toMemberId)}</strong>
 											</span>
 											<span className="budget-transfer-amount">{money(transfer.amountPence)}</span>
-											<button type="button" className="btn btn-secondary btn-sm" disabled={busy !== ""} onClick={() => void markPaid(transfer)}
-												aria-label={`Mark ${nameOf(transfer.fromMemberId)} paying ${nameOf(transfer.toMemberId, "you")} ${money(transfer.amountPence)} as paid`}>
-												{busy === key ? "Saving…" : "Mark as paid"}
-											</button>
+											{(mine || isAdmin) && (
+												<button type="button" className="btn btn-secondary btn-sm" disabled={busy !== ""} onClick={() => void markPaid(transfer, data)}
+													aria-label={`Mark ${nameOf(transfer.fromMemberId)} paying ${nameOf(transfer.toMemberId, "you")} ${money(transfer.amountPence)} as paid`}>
+													{busy === key ? "Saving…" : "Mark as paid"}
+												</button>
+											)}
 										</li>
 									);
 								})}
@@ -227,6 +234,23 @@ export function BudgetTab() {
 			)}
 		</div>
 	);
+}
+
+/**
+ * A v4-shaped UUID derived from the transfer and the ledger state it was suggested from. Two people
+ * looking at the same suggestion (or one person tapping twice) send the same id, so the server records
+ * the payment once; once the ledger changes, new suggestions get new ids.
+ */
+async function transferRequestId(transfer: Transfer, budget: BudgetResponse): Promise<string> {
+	const latestUpdate = budget.expenses.reduce((latest, expense) => Math.max(latest, expense.updatedAt), 0);
+	const fingerprint = [
+		transfer.fromMemberId, transfer.toMemberId, transfer.amountPence,
+		budget.payments.length, budget.payments[0]?.id ?? "", budget.expenses.length, latestUpdate,
+	].join("|");
+	const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(fingerprint)));
+	const hex = [...digest.slice(0, 16)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+	const variant = ((parseInt(hex[16], 16) & 0x3) | 0x8).toString(16);
+	return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
 interface MoneyProps {

@@ -61,8 +61,11 @@ export function formatMoney(pence: number, currency = "GBP", locale = "en-GB"): 
  * Returns `null` for blank input and `undefined` when invalid.
  */
 export function parseMoneyToPence(text: string): number | null | undefined {
-	const cleaned = text.trim().replace(/^[£$€]/, "").replace(/,/g, "").trim();
+	let cleaned = text.trim().replace(/^[£$€]/, "").trim();
 	if (!cleaned) return null;
+	// Commas are either valid thousands grouping ("1,200.05") or a single decimal mark ("12,50").
+	if (/^\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?$/.test(cleaned)) cleaned = cleaned.replace(/,/g, "");
+	else if (/^\d+,\d{1,2}$/.test(cleaned)) cleaned = cleaned.replace(",", ".");
 	if (!/^\d{1,7}(?:\.\d{1,2})?$/.test(cleaned)) return undefined;
 	const [pounds, fraction = ""] = cleaned.split(".");
 	return Number(pounds) * 100 + Number(fraction.padEnd(2, "0"));
