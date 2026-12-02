@@ -9,6 +9,7 @@ import type { AppEnv } from "./types.ts";
 import { guestRoutes } from "./routes/guests.ts";
 import { budgetRoutes } from "./routes/budget.ts";
 import { dateRoutes } from "./routes/dates.ts";
+import { awardRoutes } from "./routes/awards.ts";
 import { interpretRoutes } from "./routes/interpret.ts";
 import { invitePreviewRoutes } from "./routes/invite-preview.ts";
 import { itineraryRoutes } from "./routes/itinerary.ts";
@@ -35,6 +36,7 @@ const routeModules: ReadonlyArray<readonly [string, Hono<AppEnv>]> = [
 	["/api/parties/:partyId/itinerary", itineraryRoutes], // includes /calendar.ics
 	["/api/parties/:partyId/santa", santaRoutes],
 	["/api/parties/:partyId/dates", dateRoutes],
+	["/api/parties/:partyId/awards", awardRoutes],
 ];
 
 for (const [path, routes] of routeModules) app.route(path, routes);

@@ -20,6 +20,7 @@ import { ItineraryTab } from "../itinerary/ItineraryTab";
 import { SantaOverviewCard } from "../santa/SantaOverviewCard";
 import { SantaTab } from "../santa/SantaTab";
 import { DatesOverviewCard, DatesTab } from "../dates";
+import { FunOverviewCard, FunTab } from "../fun/FunTab";
 import { VenuesOverviewCard } from "../venues/VenuesOverviewCard";
 import { VenuesTab } from "../venues/VenuesTab";
 import { InviteOverviewCard, InviteTab } from "../invite";
@@ -42,4 +43,5 @@ export const partyTabs: readonly PartyTab[] = [
 	{ id: "plan", label: "Itinerary", icon: "🕰️", component: ItineraryTab, overviewCard: ItineraryOverviewCard },
 	{ id: "santa", label: "Secret Santa", icon: "🎁", component: SantaTab, overviewCard: SantaOverviewCard },
 	{ id: "dates", label: "Dates", icon: "📅", component: DatesTab, overviewCard: DatesOverviewCard },
+	{ id: "fun", label: "Awards & fun", icon: "🏆", component: FunTab, overviewCard: FunOverviewCard },
 ];
