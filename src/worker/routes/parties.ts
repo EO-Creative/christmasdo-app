@@ -101,7 +101,7 @@ function assertCoherentDetails(details: PartyDetails): void {
 
 async function listMembers(db: D1Database, partyId: string): Promise<Pick<PartyMemberRow, "id" | "name">[]> {
 	const { results } = await db.prepare(
-		"SELECT id, name FROM party_members WHERE party_id = ? ORDER BY created_at ASC, id ASC LIMIT ?",
+		"SELECT id, name FROM party_members WHERE party_id = ? ORDER BY created_at ASC, rowid ASC LIMIT ?",
 	).bind(partyId, MAX_PARTY_MEMBERS).all<Pick<PartyMemberRow, "id" | "name">>();
 	return results;
 }
