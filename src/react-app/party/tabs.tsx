@@ -37,11 +37,11 @@ export interface PartyTab {
 export const partyTabs: readonly PartyTab[] = [
 	{ id: "overview", label: "Overview", icon: "🎄", component: Overview },
 	{ id: "guests", label: "Guests", icon: "💌", component: GuestsTab, overviewCard: GuestsOverviewCard },
-	{ id: "venues", label: "Venues", icon: "📍", component: VenuesTab, overviewCard: VenuesOverviewCard },
-	{ id: "invite", label: "Invite", icon: "✉️", component: InviteTab, overviewCard: InviteOverviewCard },
-	{ id: "budget", label: "Budget", icon: "💷", component: BudgetTab, overviewCard: BudgetOverviewCard },
-	{ id: "plan", label: "Itinerary", icon: "🕰️", component: ItineraryTab, overviewCard: ItineraryOverviewCard },
-	{ id: "santa", label: "Secret Santa", icon: "🎁", component: SantaTab, overviewCard: SantaOverviewCard },
 	{ id: "dates", label: "Dates", icon: "📅", component: DatesTab, overviewCard: DatesOverviewCard },
+	{ id: "venues", label: "Venues", icon: "📍", component: VenuesTab, overviewCard: VenuesOverviewCard },
+	{ id: "plan", label: "Itinerary", icon: "🕰️", component: ItineraryTab, overviewCard: ItineraryOverviewCard },
+	{ id: "budget", label: "Budget", icon: "💷", component: BudgetTab, overviewCard: BudgetOverviewCard },
+	{ id: "santa", label: "Secret Santa", icon: "🎁", component: SantaTab, overviewCard: SantaOverviewCard },
 	{ id: "fun", label: "Awards & fun", icon: "🏆", component: FunTab, overviewCard: FunOverviewCard },
+	{ id: "invite", label: "Invite", icon: "✉️", component: InviteTab, overviewCard: InviteOverviewCard },
 ];
