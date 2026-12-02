@@ -7,6 +7,7 @@ import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { AppEnv } from "./types.ts";
 import { guestRoutes } from "./routes/guests.ts";
+import { budgetRoutes } from "./routes/budget.ts";
 import { interpretRoutes } from "./routes/interpret.ts";
 import { invitePreviewRoutes } from "./routes/invite-preview.ts";
 import { locationRoutes } from "./routes/locations.ts";
@@ -27,6 +28,7 @@ const routeModules: ReadonlyArray<readonly [string, Hono<AppEnv>]> = [
 	["/api/parties", partyRoutes],
 	["/p", invitePreviewRoutes], // link-preview meta for invite pages (assets.run_worker_first)
 	["/api/parties/:partyId/guests", guestRoutes],
+	["/api/parties/:partyId/budget", budgetRoutes],
 ];
 
 for (const [path, routes] of routeModules) app.route(path, routes);
