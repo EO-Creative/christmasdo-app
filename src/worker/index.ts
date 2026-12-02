@@ -30,7 +30,7 @@ const routeModules: ReadonlyArray<readonly [string, Hono<AppEnv>]> = [
 	["/p", invitePreviewRoutes], // link-preview meta for invite pages (assets.run_worker_first)
 	["/api/parties/:partyId/guests", guestRoutes],
 	["/api/parties/:partyId/budget", budgetRoutes],
-	["/api/parties/:partyId", itineraryRoutes], // /itinerary, /calendar.ics
+	["/api/parties/:partyId/itinerary", itineraryRoutes], // includes /calendar.ics
 ];
 
 for (const [path, routes] of routeModules) app.route(path, routes);

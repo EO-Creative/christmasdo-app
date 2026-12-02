@@ -1,24 +1,25 @@
 /**
- * Run of the night: the party's timed itinerary and its calendar feed. Mounted at /api/parties/:partyId.
+ * Run of the night: the party's timed itinerary and its calendar feed. Mounted at /api/parties/:partyId/itinerary.
+ * Reads are public to anyone with the party link, consistent with the public calendar feed.
  *
- *   GET    /itinerary                 members: items in order
- *   POST   /itinerary                 organiser: append an item (409 at the cap)
- *   PUT    /itinerary                 organiser: replace every item ("build from the vote")
- *   PUT    /itinerary/order           organiser: { ids } — a full permutation of the current items
- *   PATCH  /itinerary/:itemId         organiser: partial update
- *   DELETE /itinerary/:itemId         organiser
- *   GET    /calendar.ics              public (anyone with the party link): RFC 5545 calendar; 409 without a date
+ *   GET    /                 anyone with the link: items in order
+ *   POST   /                 organiser: append an item (409 at the cap)
+ *   PUT    /                 organiser: replace every item ("build from the vote")
+ *   PUT    /order            organiser: { ids } — a full permutation of the current items
+ *   PATCH  /:itemId          organiser: partial update
+ *   DELETE /:itemId          organiser
+ *   GET    /calendar.ics     anyone with the link: RFC 5545 calendar; 409 without a date
  */
 import { Hono, type Context } from "hono";
 import type { AppEnv } from "../types.ts";
 import { apiError, noStore, readJsonObject, rejectUnknownKeys, requireDb } from "../lib/http.ts";
-import { requireAdmin, requireMember, requireParty } from "../lib/party-auth.ts";
+import { requireAdmin, requireParty } from "../lib/party-auth.ts";
 import { toPartyDto } from "../lib/parties.ts";
 import { hasControlCharacters, isLatitude, isLongitude, isRecord, isValidUuid, optionalText, requiredText } from "../lib/validation.ts";
 import {
 	ITINERARY_LIMITS, MAX_ITINERARY_ITEMS, isItineraryKind, isTime, type ItineraryItem, type ItineraryItemInput,
 } from "../../shared/itinerary.ts";
-import { buildPartyCalendar } from "../../shared/ics.ts";
+import { buildPartyCalendar, publicOrigin } from "../../shared/ics.ts";
 
 export const itineraryRoutes = new Hono<AppEnv>();
 
@@ -133,14 +134,14 @@ function requireItemId(c: Context<AppEnv>): string {
 	return itemId;
 }
 
-itineraryRoutes.get("/itinerary", async (c) => {
-	const member = await requireMember(c, c.req.param("partyId")!);
-	const items = await listItems(requireDb(c), member.party_id);
+itineraryRoutes.get("/", async (c) => {
+	const party = await requireParty(c, c.req.param("partyId")!);
+	const items = await listItems(requireDb(c), party.id);
 	noStore(c);
 	return c.json({ items, limit: MAX_ITINERARY_ITEMS });
 });
 
-itineraryRoutes.post("/itinerary", async (c) => {
+itineraryRoutes.post("/", async (c) => {
 	const party = await requireAdmin(c, c.req.param("partyId")!);
 	const item = parseItem(await readJsonObject(c, { invalidMessage: "Itinerary item must be valid JSON." }));
 	const db = requireDb(c);
@@ -157,7 +158,7 @@ itineraryRoutes.post("/itinerary", async (c) => {
 	return c.json({ item: toItemDto(row!) }, 201);
 });
 
-itineraryRoutes.put("/itinerary", async (c) => {
+itineraryRoutes.put("/", async (c) => {
 	const party = await requireAdmin(c, c.req.param("partyId")!);
 	const body = await readJsonObject(c, { maxBytes: 65_536, invalidMessage: "The plan must be valid JSON." });
 	rejectUnknownKeys(body, ["items"]);
@@ -179,7 +180,7 @@ itineraryRoutes.put("/itinerary", async (c) => {
 	return c.json({ items: await listItems(db, party.id) });
 });
 
-itineraryRoutes.put("/itinerary/order", async (c) => {
+itineraryRoutes.put("/order", async (c) => {
 	const party = await requireAdmin(c, c.req.param("partyId")!);
 	const body = await readJsonObject(c, { invalidMessage: "The new order must be valid JSON." });
 	rejectUnknownKeys(body, ["ids"]);
@@ -200,7 +201,7 @@ itineraryRoutes.put("/itinerary/order", async (c) => {
 	return c.json({ items: await listItems(db, party.id) });
 });
 
-itineraryRoutes.patch("/itinerary/:itemId", async (c) => {
+itineraryRoutes.patch("/:itemId", async (c) => {
 	const party = await requireAdmin(c, c.req.param("partyId")!);
 	const itemId = requireItemId(c);
 	const body = await readJsonObject(c, { invalidMessage: "Itinerary item must be valid JSON." });
@@ -222,7 +223,7 @@ itineraryRoutes.patch("/itinerary/:itemId", async (c) => {
 	return c.json({ item: toItemDto(updated!) });
 });
 
-itineraryRoutes.delete("/itinerary/:itemId", async (c) => {
+itineraryRoutes.delete("/:itemId", async (c) => {
 	const party = await requireAdmin(c, c.req.param("partyId")!);
 	const itemId = requireItemId(c);
 	const result = await requireDb(c).prepare("DELETE FROM itinerary_items WHERE id = ? AND party_id = ?").bind(itemId, party.id).run();
@@ -236,7 +237,7 @@ itineraryRoutes.get("/calendar.ics", async (c) => {
 		throw apiError(409, "This party has no date yet, so there is nothing to add to a calendar. Ask the organiser to set the date.");
 	}
 	const items = await listItems(requireDb(c), party.id);
-	const partyUrl = new URL(`/p/${party.id}`, c.req.url).href;
+	const partyUrl = `${publicOrigin(c.req.url)}/p/${party.id}`;
 	const ics = buildPartyCalendar({ party: { ...party, eventDate: party.eventDate }, items, partyUrl, now: new Date() });
 	const filename = `${party.name.replace(/[^\w -]+/g, "").trim().replace(/\s+/g, "-").toLowerCase().slice(0, 60) || "christmas-do"}.ics`;
 	noStore(c);

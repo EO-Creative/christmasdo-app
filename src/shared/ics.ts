@@ -161,6 +161,14 @@ function partyDescription(party: CalendarParty, items: readonly CalendarItem[], 
 	].filter(Boolean).join("\n\n");
 }
 
+/** Cuts `text` to `max` characters, keeping `tail` (the party link) at the end when it has to cut. */
+function capText(text: string, max: number, tail: string): string {
+	const characters = [...text];
+	if (characters.length <= max) return text;
+	const room = Math.max(0, max - [...tail].length - 3);
+	return `${characters.slice(0, room).join("").trimEnd()}…\n\n${tail}`;
+}
+
 /** The party (whole evening) plus one event per itinerary item, as an .ics document. */
 export function buildPartyCalendar({ party, items, partyUrl, now }: {
 	party: CalendarParty;
@@ -180,7 +188,7 @@ export function buildPartyCalendar({ party, items, partyUrl, now }: {
 		url: partyUrl,
 		categories: "Christmas party",
 	};
-	const scheduled = scheduleItems(items);
+	const scheduled = scheduleItems(items, party.startTime);
 	const itemEvents = scheduled.map(({ item, startOffset }, index): IcsEvent => {
 		const location = itemLocation(item);
 		return {
@@ -207,6 +215,20 @@ export function buildPartyCalendar({ party, items, partyUrl, now }: {
 	});
 }
 
+/** Google rejects very long template URLs; keep the details comfortably short. */
+export const GOOGLE_DETAILS_MAX = 1000;
+
+/**
+ * Origin for links we hand out (calendar feeds, party URLs): https://christmasdo.app in production;
+ * otherwise the given origin forced to https, except localhost (local development).
+ */
+export function publicOrigin(href: string): string {
+	const url = new URL(href);
+	if (url.hostname === "christmasdo.app" || url.hostname.endsWith(".christmasdo.app")) return "https://christmasdo.app";
+	const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+	return `${local ? url.protocol : "https:"}//${url.host}`;
+}
+
 /** A Google Calendar "create event" link for the whole evening (floating local times). */
 export function googleCalendarUrl({ party, items, partyUrl }: {
 	party: CalendarParty;
@@ -218,10 +240,10 @@ export function googleCalendarUrl({ party, items, partyUrl }: {
 		action: "TEMPLATE",
 		text: party.name,
 		dates: `${formatLocalDateTime({ date: party.eventDate, minutes: span.start })}/${formatLocalDateTime({ date: party.eventDate, minutes: span.end })}`,
-		details: partyDescription(party, items, partyUrl),
+		details: capText(partyDescription(party, items, partyUrl), GOOGLE_DETAILS_MAX, partyUrl),
 	});
 	const firstVenue = items.find((item) => itemLocation(item));
 	const location = firstVenue ? itemLocation(firstVenue) : party.areaLabel;
-	if (location) params.set("location", location);
+	if (location) params.set("location", location.slice(0, 300));
 	return `https://calendar.google.com/calendar/render?${params.toString()}`;
 }

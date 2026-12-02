@@ -4,6 +4,8 @@ import type { CalendarLinks } from "./itinerary-data";
 /** "Add to calendar" disclosure: .ics download, Google Calendar and a live webcal subscription. */
 export function CalendarMenu({ links, fileName, isAdmin }: { links: CalendarLinks | undefined; fileName: string; isAdmin: boolean }) {
 	const detailsRef = useRef<HTMLDetailsElement>(null);
+	// The <details> only exists once there are links (the party has a date), so re-run when that changes.
+	const hasLinks = Boolean(links);
 
 	useEffect(() => {
 		const details = detailsRef.current;
@@ -24,7 +26,7 @@ export function CalendarMenu({ links, fileName, isAdmin }: { links: CalendarLink
 			document.removeEventListener("click", close);
 			document.removeEventListener("keydown", close);
 		};
-	}, []);
+	}, [hasLinks]);
 
 	if (!links) {
 		return (

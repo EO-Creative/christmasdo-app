@@ -18,26 +18,31 @@ interface ItemFormProps {
 	initial?: ItineraryItemInput;
 	defaultStart: string;
 	options: readonly ShortlistOption[];
+	/** True while the shortlist is still loading (keeps an existing venue instead of dropping it). */
+	optionsLoading?: boolean;
 	submitLabel: string;
 	onSubmit: (input: ItineraryItemInput) => Promise<void>;
 	onCancel: () => void;
 }
 
 /** Add / edit form for one itinerary item. */
-export function ItemForm({ initial, defaultStart, options, submitLabel, onSubmit, onCancel }: ItemFormProps) {
+export function ItemForm({ initial, defaultStart, options, optionsLoading = false, submitLabel, onSubmit, onCancel }: ItemFormProps) {
 	const id = useId();
 	const [kind, setKind] = useState<ItineraryKind>(initial?.kind ?? "activity");
 	const [startTime, setStartTime] = useState(initial?.startTime ?? defaultStart);
 	const [endTime, setEndTime] = useState(initial?.endTime ?? "");
 	const [title, setTitle] = useState(initial?.title ?? "");
 	const [notes, setNotes] = useState(initial?.notes ?? "");
+	// The item's own venue as a shortlist option, once the shortlist has loaded.
 	const initialOption = initial?.venueId ? options.find((option) => option.venueId === initial.venueId && option.category === categoryOf(initial.kind))
 		?? options.find((option) => option.venueId === initial.venueId) : undefined;
-	const [venueChoice, setVenueChoice] = useState(() => {
-		if (!initial?.venueName) return NO_VENUE;
-		if (initialOption) return optionKey(initialOption);
-		return initial.lat !== null ? CURRENT : CUSTOM;
+	const [choice, setVenueChoice] = useState(() => {
+		if (!initial || (!initial.venueName && !initial.venueId && initial.lat === null)) return NO_VENUE;
+		// Keep the stored venue (id + coordinates) as-is; it resolves to the shortlist entry when that loads.
+		if (initial.venueId || initial.lat !== null) return CURRENT;
+		return CUSTOM;
 	});
+	const venueChoice = choice === CURRENT && initialOption ? optionKey(initialOption) : choice;
 	const [venueName, setVenueName] = useState(initial?.venueName ?? "");
 	const [venueAddress, setVenueAddress] = useState(initial?.venueAddress ?? "");
 	const [busy, setBusy] = useState(false);
@@ -113,7 +118,7 @@ export function ItemForm({ initial, defaultStart, options, submitLabel, onSubmit
 				<label htmlFor={`${id}-venue`}>Venue</label>
 				<select id={`${id}-venue`} value={venueChoice} onChange={(event) => chooseVenue(event.target.value)} aria-describedby={`${id}-venue-hint`}>
 					<option value={NO_VENUE}>No venue</option>
-					{venueChoice === CURRENT && initial?.venueName && <option value={CURRENT}>{initial.venueName} (current)</option>}
+					{venueChoice === CURRENT && initial && <option value={CURRENT}>{initial.venueName ?? "Current venue"} (current)</option>}
 					{options.length > 0 && (
 						<optgroup label="From the shortlist">
 							{options.map((option) => <option key={optionKey(option)} value={optionKey(option)}>{option.label}</option>)}
@@ -122,7 +127,7 @@ export function ItemForm({ initial, defaultStart, options, submitLabel, onSubmit
 					<option value={CUSTOM}>Somewhere else…</option>
 				</select>
 				<p className="field-hint" id={`${id}-venue-hint`}>
-					{options.length ? "Shortlisted venues include their map location, so walking times can be shown." : "Shortlist venues in the Venues tab to pick them here."}
+					{optionsLoading ? "Loading the shortlist…" : options.length ? "Shortlisted venues include their map location, so walking times can be shown." : "Shortlist venues in the Venues tab to pick them here."}
 				</p>
 			</div>
 			{venueChoice === CUSTOM && (
@@ -140,7 +145,8 @@ export function ItemForm({ initial, defaultStart, options, submitLabel, onSubmit
 			<div className="field">
 				<label htmlFor={`${id}-notes`}>Notes <span className="optional">(optional)</span></label>
 				<textarea id={`${id}-notes`} rows={2} value={notes} maxLength={ITINERARY_LIMITS.notes} placeholder="Booking under ‘Acme’, deposit paid"
-					onChange={(event) => setNotes(event.target.value)} />
+					aria-describedby={`${id}-notes-hint`} onChange={(event) => setNotes(event.target.value)} />
+				<p className="field-hint" id={`${id}-notes-hint`}>Visible to anyone with the party link or calendar feed, so leave out anything private.</p>
 			</div>
 			<p className="field-error" role="alert">{error}</p>
 			<div className="cluster">

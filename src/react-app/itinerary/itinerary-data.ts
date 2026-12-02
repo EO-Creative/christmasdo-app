@@ -1,9 +1,9 @@
 /** Data hooks and link builders for the itinerary tab and overview card. */
 import { useCallback, useEffect, useState } from "react";
-import { googleCalendarUrl } from "../../shared/ics.ts";
+import { googleCalendarUrl, publicOrigin } from "../../shared/ics.ts";
 import { VOTE_CATEGORY_ORDER, type ItineraryItem, type VoteCategory } from "../../shared/itinerary.ts";
 import { errorMessage } from "../lib/api";
-import { partyInviteUrl } from "../party/links";
+import { partyTabHref } from "../party/links";
 import type { PartyContextValue } from "../party/party-context";
 import type { Party } from "../party/types";
 import type { SharedSearchResponse, Venue } from "../venues/types";
@@ -104,10 +104,11 @@ export interface CalendarLinks {
 /** Links for "Add to calendar", or undefined when the party has no date yet. */
 export function calendarLinks(party: Party, items: readonly ItineraryItem[]): CalendarLinks | undefined {
 	if (!party.eventDate) return undefined;
-	const path = `/api/parties/${encodeURIComponent(party.id)}/calendar.ics`;
+	const path = `/api/parties/${encodeURIComponent(party.id)}/itinerary/calendar.ics`;
+	const origin = publicOrigin(window.location.href);
 	return {
 		download: path,
-		google: googleCalendarUrl({ party: { ...party, eventDate: party.eventDate }, items, partyUrl: partyInviteUrl(party.id) }),
-		webcal: `webcal://${window.location.host}${path}`,
+		google: googleCalendarUrl({ party: { ...party, eventDate: party.eventDate }, items, partyUrl: `${origin}${partyTabHref(party.id, "overview")}` }),
+		webcal: `${origin.replace(/^https?:/, "webcal:")}${path}`,
 	};
 }

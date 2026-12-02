@@ -13,7 +13,7 @@ export function ItineraryOverviewCard() {
 	const now = useNow();
 
 	if (state.status === "loading") return <p className="glance-muted" role="status">Loading the plan…</p>;
-	if (state.status === "error") return <p className="glance-muted">{state.message}</p>;
+	if (state.status === "error") return <p className="glance-muted" role="alert">{state.message}</p>;
 
 	const items = state.data;
 	const links = calendarLinks(party, items);
@@ -27,7 +27,7 @@ export function ItineraryOverviewCard() {
 	}
 
 	// Once the night is under way, skip stops that have finished.
-	const scheduled = scheduleItems(items);
+	const scheduled = scheduleItems(items, party.startTime);
 	const midnight = party.eventDate ? parseIsoDate(party.eventDate) : undefined;
 	const upcoming = midnight
 		? scheduled.filter((_, index) => midnight.getTime() + effectiveEndOffset(scheduled, index) * 60_000 > now.getTime())

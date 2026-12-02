@@ -27,11 +27,15 @@ export function ItineraryTab() {
 	const search = useActiveSearch(api, party.activeSearchId, browserId);
 	const [panel, setPanel] = useState<Panel>({ type: "none" });
 	const [status, setStatus] = useState("");
-	const pendingFocus = useRef<{ id: string; direction: "up" | "down" } | null>(null);
-	const listRef = useRef<HTMLOListElement>(null);
+	const [error, setError] = useState("");
+	const rootRef = useRef<HTMLDivElement>(null);
+	/** CSS selectors to try, in order, for the element that should get focus after the next render. */
+	const pendingFocus = useRef<string[] | null>(null);
+	/** Increments per reorder request so only the latest response is applied. */
+	const orderRequest = useRef(0);
 
 	const items = useMemo(() => state.status === "ready" ? state.data : [], [state]);
-	const scheduled = useMemo(() => scheduleItems(items), [items]);
+	const scheduled = useMemo(() => scheduleItems(items, party.startTime), [items, party.startTime]);
 	const options = useMemo(() => search.status === "ready" ? shortlistOptions(search.data) : [], [search]);
 	const links = calendarLinks(party, items);
 	const atLimit = items.length >= limit;
@@ -39,68 +43,98 @@ export function ItineraryTab() {
 	const nextStart = lastEnd ? minutesToTime(lastEnd.endOffset ?? lastEnd.startOffset + 60) : party.startTime ?? DEFAULT_START_TIME;
 	const anyLegs = scheduled.some((entry, index) => index > 0 && walkingLeg(scheduled[index - 1].item, entry.item));
 
-	// Keep keyboard focus on the moved item's button after reordering.
+	// Moves keyboard focus after panels open/close, items move or items are removed.
 	useLayoutEffect(() => {
-		const target = pendingFocus.current;
-		if (!target || !listRef.current) return;
+		const selectors = pendingFocus.current;
+		if (!selectors || !rootRef.current) return;
 		pendingFocus.current = null;
-		const button = listRef.current.querySelector<HTMLButtonElement>(`[data-move="${target.id}:${target.direction}"]`);
-		const fallback = listRef.current.querySelector<HTMLButtonElement>(`[data-move="${target.id}:${target.direction === "up" ? "down" : "up"}"]`);
-		(button && !button.disabled ? button : fallback)?.focus();
-	}, [items]);
-
-	const run = async (action: () => Promise<void>, failure: string) => {
-		setStatus("");
-		try {
-			await action();
-		} catch (caught) {
-			setStatus(errorMessage(caught, failure));
-			void reload();
+		for (const selector of selectors) {
+			const element = rootRef.current.querySelector<HTMLElement>(selector);
+			if (element && !(element instanceof HTMLButtonElement && element.disabled)) {
+				element.focus();
+				return;
+			}
 		}
+	}, [items, panel]);
+
+	const focusNext = (...selectors: string[]) => {
+		pendingFocus.current = selectors;
+	};
+
+	const openPanel = (next: Panel) => {
+		setError("");
+		focusNext(next.type === "edit" ? `[data-panel="edit-${next.id}"] select` : `[data-panel="${next.type}"] [data-autofocus]`);
+		setPanel(next);
+	};
+
+	/** Closes the open panel and returns focus to whatever opened it. */
+	const closePanel = () => {
+		if (panel.type === "edit") focusNext(`[data-edit="${panel.id}"]`);
+		else if (panel.type !== "none") focusNext(`[data-trigger="${panel.type}"]`, `[data-trigger="build"]`);
+		setPanel({ type: "none" });
 	};
 
 	const addItem = async (input: ItineraryItemInput) => {
 		const { item } = await api<{ item: ItineraryItem }>(`/api/parties/${partyId}/itinerary`, { method: "POST", json: input });
 		setItems([...items, item]);
-		setPanel({ type: "none" });
+		closePanel();
 		setStatus(`Added “${item.title}”.`);
 	};
 
 	const editItem = async (id: string, input: ItineraryItemInput) => {
 		const { item } = await api<{ item: ItineraryItem }>(`/api/parties/${partyId}/itinerary/${id}`, { method: "PATCH", json: input });
 		setItems(items.map((candidate) => candidate.id === id ? item : candidate));
-		setPanel({ type: "none" });
+		closePanel();
 		setStatus(`Saved “${item.title}”.`);
 	};
 
 	const replacePlan = async (proposal: ItineraryItemInput[]) => {
 		const data = await api<{ items: ItineraryItem[] }>(`/api/parties/${partyId}/itinerary`, { method: "PUT", json: { items: proposal } });
 		setItems(data.items);
-		setPanel({ type: "none" });
+		closePanel();
 		setStatus("Plan saved. Here’s the run of the night!");
 	};
 
-	const move = (index: number, direction: "up" | "down") => run(async () => {
+	const move = async (index: number, direction: "up" | "down") => {
 		const target = direction === "up" ? index - 1 : index + 1;
 		if (target < 0 || target >= items.length) return;
+		const snapshot = items;
 		const reordered = [...items];
 		[reordered[index], reordered[target]] = [reordered[target], reordered[index]];
-		pendingFocus.current = { id: items[index].id, direction };
+		const request = ++orderRequest.current;
+		focusNext(`[data-move="${items[index].id}:${direction}"]`, `[data-move="${items[index].id}:${direction === "up" ? "down" : "up"}"]`);
 		setItems(reordered); // optimistic
+		setError("");
 		setStatus(`Moved “${items[index].title}” ${direction === "up" ? "earlier" : "later"}.`);
-		const data = await api<{ items: ItineraryItem[] }>(`/api/parties/${partyId}/itinerary/order`, {
-			method: "PUT", json: { ids: reordered.map((item) => item.id) },
-		});
-		setItems(data.items);
-	}, "Could not reorder the plan.");
+		try {
+			const data = await api<{ items: ItineraryItem[] }>(`/api/parties/${partyId}/itinerary/order`, {
+				method: "PUT", json: { ids: reordered.map((item) => item.id) },
+			});
+			if (request === orderRequest.current) setItems(data.items);
+		} catch (caught) {
+			if (request !== orderRequest.current) return; // a newer move superseded this one
+			setItems(snapshot);
+			setStatus("");
+			setError(errorMessage(caught, "Could not reorder the plan."));
+			void reload();
+		}
+	};
 
-	const remove = (item: ItineraryItem) => {
+	const remove = async (item: ItineraryItem, index: number) => {
 		if (!window.confirm(`Remove “${item.title}” from the plan?`)) return;
-		void run(async () => {
-			setItems(items.filter((candidate) => candidate.id !== item.id)); // optimistic
+		const snapshot = items;
+		const neighbour = items[index + 1] ?? items[index - 1];
+		focusNext(...(neighbour ? [`[data-item-title="${neighbour.id}"]`] : []), "#itinerary-empty-heading", "#itinerary-heading");
+		setItems(items.filter((candidate) => candidate.id !== item.id)); // optimistic
+		setError("");
+		try {
 			await api(`/api/parties/${partyId}/itinerary/${item.id}`, { method: "DELETE" });
 			setStatus(`Removed “${item.title}”.`);
-		}, "Could not remove that item.");
+		} catch (caught) {
+			setItems(snapshot);
+			setError(errorMessage(caught, "Could not remove that item."));
+			void reload();
+		}
 	};
 
 	if (state.status === "loading") return <p className="loading-card" role="status">Checking the run of the night…</p>;
@@ -114,11 +148,11 @@ export function ItineraryTab() {
 	}
 
 	return (
-		<div className="itinerary-tab">
+		<div className="itinerary-tab" ref={rootRef}>
 			<header className="itinerary-head">
 				<div>
 					<p className="eyebrow">{party.eventDate ? formatLongDate(party.eventDate) : "Date to be decided"}</p>
-					<h2 className="itinerary-heading">Run of the night</h2>
+					<h2 className="itinerary-heading" id="itinerary-heading" tabIndex={-1}>Run of the night</h2>
 					{items.length > 0 && (
 						<p className="itinerary-sub">
 							{items.length} {items.length === 1 ? "stop" : "stops"} · from {minutesToTime(scheduled[0].startOffset)}
@@ -133,10 +167,10 @@ export function ItineraryTab() {
 
 			{isAdmin && panel.type === "none" && (
 				<div className="cluster itinerary-no-print itinerary-admin-bar">
-					<button type="button" className="btn btn-festive" onClick={() => setPanel({ type: "build" })}>
+					<button type="button" className="btn btn-festive" data-trigger="build" onClick={() => openPanel({ type: "build" })}>
 						<span aria-hidden="true">🗳️</span> Build from the vote
 					</button>
-					<button type="button" className="btn btn-secondary" onClick={() => setPanel({ type: "add" })} disabled={atLimit}
+					<button type="button" className="btn btn-secondary" data-trigger="add" onClick={() => openPanel({ type: "add" })} disabled={atLimit}
 						aria-describedby={atLimit ? "itinerary-limit-hint" : undefined}>
 						<span aria-hidden="true">＋</span> Add item
 					</button>
@@ -145,27 +179,29 @@ export function ItineraryTab() {
 			)}
 
 			{isAdmin && panel.type === "build" && (
-				<div className="itinerary-no-print">
+				<div className="itinerary-no-print" data-panel="build">
 					<BuildFromVote search={search} partyStart={party.startTime} existingCount={items.length} venuesHref={tabHref("venues")}
-						onSave={replacePlan} onClose={() => setPanel({ type: "none" })} />
+						onSave={replacePlan} onClose={closePanel} />
 				</div>
 			)}
 
 			{isAdmin && panel.type === "add" && (
-				<section className="card itinerary-no-print" aria-labelledby="itinerary-add-heading">
-					<h2 id="itinerary-add-heading">Add to the plan</h2>
-					<ItemForm defaultStart={nextStart} options={options} submitLabel="Add item" onSubmit={addItem} onCancel={() => setPanel({ type: "none" })} />
+				<section className="card itinerary-no-print" aria-labelledby="itinerary-add-heading" data-panel="add">
+					<h2 id="itinerary-add-heading" tabIndex={-1} data-autofocus>Add to the plan</h2>
+					<ItemForm defaultStart={nextStart} options={options} optionsLoading={search.status === "loading"} submitLabel="Add item"
+						onSubmit={addItem} onCancel={closePanel} />
 				</section>
 			)}
 
 			<p className="visually-hidden" role="status" aria-live="polite">{status}</p>
-			{status && <p className="itinerary-status itinerary-no-print" aria-hidden="true">{status}</p>}
+			{status && !error && <p className="itinerary-status itinerary-no-print" aria-hidden="true">{status}</p>}
+			<p className="field-error itinerary-no-print" role="alert">{error}</p>
 
 			{items.length === 0 ? (
 				panel.type === "none" && (
 					<div className="empty-state">
 						<p className="empty-state-icon" aria-hidden="true">🕰️</p>
-						<h2>No plan yet</h2>
+						<h2 id="itinerary-empty-heading" tabIndex={-1}>No plan yet</h2>
 						{isAdmin ? (
 							<p>Shortlist venues and let everyone vote, then build the run of the night from the winners in one click. Or add stops by hand.</p>
 						) : (
@@ -175,7 +211,7 @@ export function ItineraryTab() {
 					</div>
 				)
 			) : (
-				<ol className="itinerary-timeline" ref={listRef} aria-label="Run of the night">
+				<ol className="itinerary-timeline" aria-label="Run of the night">
 					{scheduled.map((entry, index) => {
 						const { item } = entry;
 						const next = scheduled[index + 1];
@@ -193,12 +229,14 @@ export function ItineraryTab() {
 								<div className="itinerary-dot" aria-hidden="true">{kindEmoji[item.kind]}</div>
 								<div className="itinerary-body">
 									{panel.type === "edit" && panel.id === item.id ? (
-										<ItemForm initial={item} defaultStart={item.startTime} options={options} submitLabel="Save changes"
-											onSubmit={(input) => editItem(item.id, input)} onCancel={() => setPanel({ type: "none" })} />
+										<div data-panel={`edit-${item.id}`}>
+											<ItemForm initial={item} defaultStart={item.startTime} options={options} optionsLoading={search.status === "loading"}
+												submitLabel="Save changes" onSubmit={(input) => editItem(item.id, input)} onCancel={closePanel} />
+										</div>
 									) : (
 										<>
 											<p className="itinerary-kind">{kindLabels[item.kind]}</p>
-											<h3 className="itinerary-title">{item.title}</h3>
+											<h3 className="itinerary-title" tabIndex={-1} data-item-title={item.id}>{item.title}</h3>
 											{location && (
 												<p className="itinerary-venue">
 													<span aria-hidden="true">📍 </span>
@@ -225,9 +263,9 @@ export function ItineraryTab() {
 														onClick={() => void move(index, "down")} aria-label={`Move “${item.title}” later`}>
 														<span aria-hidden="true">↓</span>
 													</button>
-													<button type="button" className="btn btn-ghost btn-sm" onClick={() => setPanel({ type: "edit", id: item.id })}
+													<button type="button" className="btn btn-ghost btn-sm" data-edit={item.id} onClick={() => openPanel({ type: "edit", id: item.id })}
 														aria-label={`Edit “${item.title}”`}>Edit</button>
-													<button type="button" className="btn btn-ghost btn-sm itinerary-delete" onClick={() => remove(item)}
+													<button type="button" className="btn btn-ghost btn-sm itinerary-delete" onClick={() => void remove(item, index)}
 														aria-label={`Remove “${item.title}”`}>Remove</button>
 												</div>
 											)}

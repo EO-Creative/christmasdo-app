@@ -80,7 +80,7 @@ export function BuildFromVote({ search, partyStart, existingCount, venuesHref, o
 	return (
 		<section className="card itinerary-build" aria-labelledby={`${id}-heading`}>
 			<div className="card-header">
-				<h2 id={`${id}-heading`}><span aria-hidden="true">🗳️ </span>Build from the vote</h2>
+				<h2 id={`${id}-heading`} tabIndex={-1} data-autofocus><span aria-hidden="true">🗳️ </span>Build from the vote</h2>
 			</div>
 			<div className="itinerary-build-body">{body}</div>
 			<p className="field-error" role="alert">{error}</p>

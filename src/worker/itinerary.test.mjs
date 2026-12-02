@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import app from "./index.ts";
+import { publicOrigin } from "../shared/ics.ts";
 import { createTestD1 } from "./test-support/sqlite-d1.mjs";
 
 const organiserBrowser = "11111111-1111-4111-8111-111111111111";
@@ -68,10 +69,11 @@ test("organiser adds items; members list them in order with all fields", async (
 	]);
 });
 
-test("auth: only members read, only the organiser writes", async () => {
+test("auth: anyone with the link reads, only the organiser writes", async () => {
 	const { base, DB, party } = await setup();
-	assert.equal((await call(DB, "GET", base, { browserId: strangerBrowser })).status, 403);
-	assert.equal((await call(DB, "GET", base)).status, 403);
+	// Reads are public to anyone with the link (the same data is in the public calendar feed).
+	assert.equal((await call(DB, "GET", base, { browserId: strangerBrowser })).status, 200);
+	assert.equal((await call(DB, "GET", base)).status, 200);
 	assert.equal((await call(DB, "GET", `/api/parties/${missingParty}/itinerary`, { browserId: guestBrowser })).status, 404);
 	assert.equal((await call(DB, "GET", "/api/parties/not-a-uuid/itinerary", { browserId: guestBrowser })).status, 400);
 
@@ -204,7 +206,7 @@ test("calendar.ics is public, valid iCalendar, and includes the party and each i
 	const { base, admin, DB, party } = await setup({ areaLabel: "Leeds, UK", areaLat: 53.8, areaLon: -1.55 });
 	await admin("POST", base, dinner);
 	await admin("POST", base, { startTime: "23:00", endTime: "01:30", title: "Late drinks", kind: "drinks" });
-	const response = await call(DB, "GET", `/api/parties/${party.id}/calendar.ics`); // no identity at all
+	const response = await call(DB, "GET", `/api/parties/${party.id}/itinerary/calendar.ics`); // no identity at all
 	assert.equal(response.status, 200, response.text);
 	assert.match(response.headers.get("Content-Type"), /^text\/calendar; charset=utf-8/);
 	assert.match(response.headers.get("Content-Disposition"), /filename="acme-christmas-do\.ics"/);
@@ -224,11 +226,18 @@ test("calendar.ics is public, valid iCalendar, and includes the party and each i
 	assert.ok(lines.some((line) => /^DTSTAMP:\d{8}T\d{6}Z$/.test(line)));
 });
 
+test("publicOrigin pins production to https://christmasdo.app and forces https elsewhere except localhost", () => {
+	assert.equal(publicOrigin("http://christmasdo.app/api/x"), "https://christmasdo.app");
+	assert.equal(publicOrigin("https://www.christmasdo.app/api/x"), "https://christmasdo.app");
+	assert.equal(publicOrigin("http://preview.example.workers.dev/api/x"), "https://preview.example.workers.dev");
+	assert.equal(publicOrigin("http://localhost:5173/api/x"), "http://localhost:5173");
+});
+
 test("calendar.ics returns 409 without a date and 404/400 for bad parties", async () => {
 	const { DB, party } = await setup({ eventDate: null });
-	const response = await call(DB, "GET", `/api/parties/${party.id}/calendar.ics`);
+	const response = await call(DB, "GET", `/api/parties/${party.id}/itinerary/calendar.ics`);
 	assert.equal(response.status, 409);
 	assert.match(response.data.error, /no date yet/);
-	assert.equal((await call(DB, "GET", `/api/parties/${missingParty}/calendar.ics`)).status, 404);
-	assert.equal((await call(DB, "GET", "/api/parties/nope/calendar.ics")).status, 400);
+	assert.equal((await call(DB, "GET", `/api/parties/${missingParty}/itinerary/calendar.ics`)).status, 404);
+	assert.equal((await call(DB, "GET", "/api/parties/nope/itinerary/calendar.ics")).status, 400);
 });

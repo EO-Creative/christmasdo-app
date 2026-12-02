@@ -102,15 +102,18 @@ export interface ScheduledItem<T> {
 }
 
 /**
- * Places items (in list order) on one timeline. The first item is on the party date; each following
- * start is read as whichever is nearer to the previous start — later the same day, or after midnight.
- * So 23:00 then 00:30 rolls into the next day, while 20:00 then 19:45 stays on the same evening (and is
- * flagged `outOfOrder`).
+ * Places items (in list order) on one timeline. Each start is read as whichever is nearer to the
+ * previous start (for the first item: the party's start time, if known) — later the same day, or after
+ * midnight. So 23:00 then 00:30 rolls into the next day, a party starting 19:00 whose first item is at
+ * 01:00 puts that item after midnight, and 20:00 then 19:45 stays on the same evening (flagged `outOfOrder`).
  */
-export function scheduleItems<T extends { startTime: string; endTime: string | null }>(items: readonly T[]): ScheduledItem<T>[] {
+export function scheduleItems<T extends { startTime: string; endTime: string | null }>(
+	items: readonly T[],
+	partyStartTime: string | null = null,
+): ScheduledItem<T>[] {
 	const scheduled: ScheduledItem<T>[] = [];
-	let previous: number | undefined;
-	for (const item of items) {
+	let previous: number | undefined = partyStartTime && isTime(partyStartTime) ? timeToMinutes(partyStartTime) : undefined;
+	for (const [index, item] of items.entries()) {
 		const timeOfDay = timeToMinutes(item.startTime);
 		let startOffset = timeOfDay;
 		if (previous !== undefined) {
@@ -126,7 +129,7 @@ export function scheduleItems<T extends { startTime: string; endTime: string | n
 			startOffset,
 			endOffset,
 			dayOffset: Math.floor(startOffset / DAY),
-			outOfOrder: previous !== undefined && startOffset < previous,
+			outOfOrder: index > 0 && previous !== undefined && startOffset < previous,
 		});
 		previous = startOffset;
 	}
@@ -152,7 +155,7 @@ export function eveningSpan(startTime: string | null, items: readonly { startTim
 		const start = partyStart ?? timeToMinutes(DEFAULT_START_TIME);
 		return { start, end: Math.max(DAY, start + 180) };
 	}
-	const scheduled = scheduleItems(items);
+	const scheduled = scheduleItems(items, startTime);
 	const start = Math.min(partyStart ?? Infinity, ...scheduled.map((entry) => entry.startOffset));
 	const end = Math.max(start + 60, ...scheduled.map((_, index) => effectiveEndOffset(scheduled, index)));
 	return { start, end };

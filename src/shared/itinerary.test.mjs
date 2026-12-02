@@ -37,6 +37,16 @@ test("scheduleItems rolls later items past midnight and flags small backwards st
 	assert.deepEqual(late.map((entry) => entry.startOffset), [1410, 1455, 1500]);
 });
 
+test("scheduleItems seeds with the party start time so a first item after midnight rolls over", () => {
+	assert.equal(scheduleItems([item("01:00")], "19:00")[0].startOffset, 1500);
+	assert.equal(scheduleItems([item("01:00")], "19:00")[0].dayOffset, 1);
+	// A first item a little before the party start stays the same evening and is not flagged.
+	const early = scheduleItems([item("18:00"), item("19:00")], "18:30");
+	assert.deepEqual(early.map((entry) => [entry.startOffset, entry.outOfOrder]), [[1080, false], [1140, false]]);
+	assert.equal(scheduleItems([item("01:00")])[0].startOffset, 60, "no seed: first item is on the party date");
+	assert.deepEqual(eveningSpan("19:00", [item("00:30", "02:00")]), { start: 1140, end: 1560 });
+});
+
 test("effectiveEndOffset uses the next start or a two-hour default for open-ended items", () => {
 	const scheduled = scheduleItems([item("18:00"), item("19:00"), item("22:00")]);
 	assert.equal(effectiveEndOffset(scheduled, 0), 1140);

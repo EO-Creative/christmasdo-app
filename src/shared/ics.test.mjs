@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-	addDays, buildIcs, buildPartyCalendar, escapeText, foldLine, formatLocalDateTime, formatUtcStamp, googleCalendarUrl,
+	GOOGLE_DETAILS_MAX, addDays, buildIcs, buildPartyCalendar, escapeText, foldLine, formatLocalDateTime, formatUtcStamp,
+	googleCalendarUrl, publicOrigin,
 } from "./ics.ts";
+
+test("publicOrigin pins production and forces https except on localhost", () => {
+	assert.equal(publicOrigin("http://christmasdo.app/p/x"), "https://christmasdo.app");
+	assert.equal(publicOrigin("http://other.example.com:8080/x"), "https://other.example.com:8080");
+	assert.equal(publicOrigin("http://localhost:5173/x"), "http://localhost:5173");
+});
 
 const octets = (text) => new TextEncoder().encode(text).length;
 
@@ -126,6 +133,15 @@ test("buildPartyCalendar: one event per item with rollover past midnight on New 
 	assert.equal(lines[partyIndex + 3], "DTEND:20270101T033000");
 	assert.ok(lines.some((line) => line.startsWith("SUMMARY:Acme Christmas Do 🎄")));
 	for (const line of ics.split("\r\n")) assert.ok(octets(line) <= 75);
+});
+
+test("googleCalendarUrl caps long details but keeps the party link", () => {
+	const items = Array.from({ length: 25 }, (_, index) => ({ ...base, id: `i${index}`, startTime: "19:00", endTime: null, title: "x".repeat(80) }));
+	const url = new URL(googleCalendarUrl({ party: { ...party, notes: "n".repeat(1000) }, items, partyUrl: "https://christmasdo.app/p/x" }));
+	const details = url.searchParams.get("details");
+	assert.ok([...details].length <= GOOGLE_DETAILS_MAX, String(details.length));
+	assert.ok(details.endsWith("https://christmasdo.app/p/x"));
+	assert.ok(url.href.length < 4000);
 });
 
 test("googleCalendarUrl builds a template link with floating dates", () => {
