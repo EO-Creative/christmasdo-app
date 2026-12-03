@@ -21,7 +21,7 @@ export type ListingStatus = "inactive" | "active" | "comped";
 export type VenueClaimStatus = "pending" | "approved" | "rejected";
 export type VenueClaimMethod = "email_domain" | "manual" | "admin_assigned";
 /** Why a venue is waiting in the admin review queue (venues.review_reason). */
-export type VenueReviewReason = "new_venue" | "domain_match" | "changed" | "resubmitted" | "orphaned";
+export type VenueReviewReason = "new_venue" | "domain_match" | "changed" | "resubmitted" | "orphaned" | "new_owner";
 
 /** Categories a business can choose, by venue type. Keys follow Geoapify's category names. */
 export const venueCategoryOptions: Record<VenueType, ReadonlyArray<{ key: string; label: string }>> = {

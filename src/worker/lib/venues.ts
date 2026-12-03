@@ -454,23 +454,29 @@ export async function withVenueProfiles<T extends CachedVenue>(
  * Shared searches: re-applies CURRENT live profiles to stored results (whose profile fields were
  * stripped on save, src/shared/venue-profile.ts stripProfileFields). Matches by sourceKey, or by the
  * "venue:<uuid>" id of an injected venue. Only augments: nothing is dropped or injected. Best effort.
+ *
+ * Snapshot venues are client-written, so a matched venue's displayed identity (name, address, website,
+ * phone, position, category, capacity/price tags) is REPLACED from the trusted profile row: a forged
+ * entry carrying a real sourceKey can't wear the "Verified venue" badge under someone else's details.
+ * `centre` (the snapshot's search centre) recomputes the distance.
  */
 export async function applyLiveProfiles<T extends CachedVenue>(
 	db: D1Database,
 	results: Record<VenueType, T[]>,
+	centre?: { lat: number; lon: number },
 ): Promise<Record<VenueType, SearchVenue[]>> {
 	const all = venueTypes.flatMap((type) => results[type] ?? []) as SearchVenue[];
 	const sourceKeys = [...new Set(all.map((venue) => venue.sourceKey).filter((key): key is string => isVenueSourceKey(key)))].slice(0, 300);
 	const venueIds = [...new Set(all.map((venue) => /^venue:([\da-f-]{36})$/.exec(venue.id)?.[1]).filter((id): id is string => !!id))].slice(0, 300);
 	if (sourceKeys.length === 0 && venueIds.length === 0) return results;
 	try {
-		const placeholders = (count: number) => (count ? Array(count).fill("?").join(", ") : "NULL");
+		// Two JSON parameters, never one per key: D1 allows at most 100 bound parameters per statement.
 		const { results: profiles } = await db.prepare(`
 			SELECT v.id, v.source_key, v.name, v.lat, v.lon, v.address, v.website, v.phone, v.venue_type, v.category, v.description,
 				v.capacity_seated, v.capacity_standing, v.price_per_head_min_pence, v.price_per_head_max_pence, v.private_hire
 			FROM venues v
-			WHERE ${liveVenueSql("v")} AND (v.source_key IN (${placeholders(sourceKeys.length)}) OR v.id IN (${placeholders(venueIds.length)}))
-		`).bind(...sourceKeys, ...venueIds).all<LiveVenueProfile>();
+			WHERE ${liveVenueSql("v")} AND (v.source_key IN (SELECT value FROM json_each(?)) OR v.id IN (SELECT value FROM json_each(?)))
+		`).bind(JSON.stringify(sourceKeys), JSON.stringify(venueIds)).all<LiveVenueProfile>();
 		if (profiles.length === 0) return results;
 		const bySourceKey = new Map(profiles.filter((profile) => profile.source_key).map((profile) => [profile.source_key!, profile]));
 		const byId = new Map(profiles.map((profile) => [profile.id, profile]));
@@ -478,7 +484,7 @@ export async function applyLiveProfiles<T extends CachedVenue>(
 		for (const type of venueTypes) {
 			merged[type] = ((results[type] ?? []) as SearchVenue[]).map((venue) => {
 				const profile = (venue.sourceKey && bySourceKey.get(venue.sourceKey)) || byId.get(venue.id.replace(/^venue:/, ""));
-				return profile ? { ...venue, ...profileAugment(profile) } : venue;
+				return profile ? { ...trustedIdentity(venue, profile, type, centre), ...profileAugment(profile) } : venue;
 			});
 		}
 		return merged;
@@ -486,6 +492,35 @@ export async function applyLiveProfiles<T extends CachedVenue>(
 		console.error("venues: snapshot profile merge failed", error instanceof Error ? error.message : "");
 		return results;
 	}
+}
+
+/** A stored result with every displayed identity field replaced from the trusted profile row. */
+function trustedIdentity(venue: SearchVenue, profile: LiveVenueProfile, type: VenueType, centre?: { lat: number; lon: number }): SearchVenue {
+	const capacity = profileCapacity({ capacitySeated: profile.capacity_seated, capacityStanding: profile.capacity_standing });
+	const categoryName = profile.category.split(".").at(-1) ?? "venue";
+	return {
+		id: venue.id,
+		...(profile.source_key ? { sourceKey: profile.source_key } : {}),
+		type: "node",
+		lat: profile.lat,
+		lon: profile.lon,
+		distance: centre ? distanceBetween(centre.lat, centre.lon, profile.lat, profile.lon) : venue.distance,
+		address: profile.address ?? "",
+		category: venueCategoryLabel(type, profile.category).toLocaleLowerCase("en-GB"),
+		tags: {
+			name: profile.name,
+			amenity: profile.category.startsWith("catering.") || profile.category.startsWith("adult.") ? categoryName : undefined,
+			leisure: profile.category.startsWith("entertainment") ? categoryName : undefined,
+			"addr:street": undefined,
+			"addr:housenumber": undefined,
+			"addr:city": undefined,
+			"addr:postcode": undefined,
+			website: profile.website ?? undefined,
+			phone: profile.phone ?? undefined,
+			capacity: capacity !== undefined ? String(capacity) : undefined,
+			price: undefined,
+		},
+	};
 }
 
 /* ----- Account deletion ----- */

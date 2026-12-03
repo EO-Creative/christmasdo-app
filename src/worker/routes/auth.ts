@@ -413,9 +413,16 @@ authRoutes.delete("/me", async (c) => {
 			db.prepare("DELETE FROM users WHERE id = ?").bind(user.id),
 		]);
 	} catch (error) {
+		// Map only the guard's own failure to a friendly 409: re-check the guard condition explicitly;
+		// any other error (including other CHECK failures) is rethrown.
 		if (error instanceof Error && /CHECK constraint/i.test(error.message)) {
-			const organisesNow = await db.prepare("SELECT 1 AS ok FROM parties WHERE organiser_user_id = ?").bind(user.id).first();
-			throw apiError(409, organisesNow ? "You organise a party. Delete it first (Overview → Delete party), then delete your account." : lastAdminMessage);
+			const guard = await db.prepare(`SELECT
+				EXISTS (SELECT 1 FROM parties WHERE organiser_user_id = ?) AS organises,
+				(EXISTS (SELECT 1 FROM user_roles WHERE user_id = ? AND role = 'site_admin')
+					AND (SELECT COUNT(*) FROM user_roles WHERE role = 'site_admin') <= 1) AS last_admin`)
+				.bind(user.id, user.id).first<{ organises: number; last_admin: number }>();
+			if (guard?.organises) throw apiError(409, "You organise a party. Delete it first (Overview → Delete party), then delete your account.");
+			if (guard?.last_admin) throw apiError(409, lastAdminMessage);
 		}
 		throw error;
 	}

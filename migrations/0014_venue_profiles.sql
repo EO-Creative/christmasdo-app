@@ -44,8 +44,9 @@ CREATE TABLE venues (
 	-- (review_reason says why) · published (approved by a site admin) · rejected.
 	status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'pending_review', 'published', 'rejected')),
 	-- Why the venue is in the review queue: a new venue, an owner approved by email domain, a changed name
-	-- or website, a resubmission after rejection, or an owner who deleted their account.
-	review_reason TEXT CHECK (review_reason IS NULL OR review_reason IN ('new_venue', 'domain_match', 'changed', 'resubmitted', 'orphaned')),
+	-- or website, a resubmission after rejection, an owner who deleted their account, or a new owner
+	-- (an ownership change on a published venue always means a fresh review).
+	review_reason TEXT CHECK (review_reason IS NULL OR review_reason IN ('new_venue', 'domain_match', 'changed', 'resubmitted', 'orphaned', 'new_owner')),
 	-- When a site admin last approved the venue (NULL: never published).
 	reviewed_at INTEGER,
 	-- 1 when a manager edited the profile after the last approval (cleared by the next approval).

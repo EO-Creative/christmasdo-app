@@ -7,6 +7,7 @@ export const reviewReasonLabel: Record<VenueReviewReason, string> = {
 	changed: "Name or website changed",
 	resubmitted: "Resubmitted after rejection",
 	orphaned: "Owner deleted their account",
+	new_owner: "New owner on a published venue",
 };
 
 export const claimMethodLabel: Record<VenueClaimMethod, string> = {

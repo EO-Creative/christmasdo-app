@@ -158,6 +158,8 @@ Cloudflare serves `index.html` for unknown navigation paths (`not_found_handling
   the **name or website** sends it back to `pending_review` (`'changed'`); other edits stay live and set
   `changed_since_review` (cleared on approval). An owner deleting their account leaves owned venues in
   `pending_review` (`'orphaned'`) with a comp dropped; admins reassign with `POST /api/admin/venues/:id/owner`.
+  Any ownership change on a published venue (domain claim, admin assignment, transfer) sends it back to
+  `pending_review` (`'domain_match'` / `'new_owner'`).
   Admins see `review.reason` in the queue.
 - **Live = public**: `liveVenueSql(alias)` / `isVenueLive(row)` in lib/venues.ts are the ONLY definition:
   `status = 'published'` AND (`listing_status = 'comped'` OR (`'active'` AND `listing_active_until` > now)).
@@ -168,6 +170,9 @@ Cloudflare serves `index.html` for unknown navigation paths (`not_found_handling
 - **Shared searches**: snapshot and shortlist venues are client-supplied, so `stripProfileFields`
   (src/shared/venue-profile.ts, `PROFILE_RESULT_KEYS`) removes every profile key on save, and
   `GET /api/searches/:id` re-applies current live profiles with `applyLiveProfiles()` (augment only).
+  A matched entry's displayed identity (name, address, website, phone, position, category, capacity/price
+  tags, distance) is replaced from the trusted profile row, so a forged entry with a real sourceKey can't
+  borrow the "Verified venue" badge.
   Add any new profile-derived result key to `PROFILE_RESULT_KEYS`.
 - **Search merge**: routes/venues.ts calls `withVenueProfiles()` after `getCachedVenueResults`, so profile
   edits and listing changes are never cached. Matching results gain `venueId, verified, description,
@@ -198,6 +203,8 @@ Cloudflare serves `index.html` for unknown navigation paths (`not_found_handling
 - Validate every field strictly (type, trimmed length, format, range); reject unknown body keys with
   `rejectUnknownKeys`. Never return `admin_token_hash` or `browser_id`.
 - Bound everything (rows per party, body size, string lengths) — see `MAX_PARTY_MEMBERS`.
+- D1 allows at most **100 bound parameters per statement**: pass lists as one JSON parameter
+  (`… IN (SELECT value FROM json_each(?))`), never one `?` per item. The test D1 adapter enforces the limit.
 - IDs are `crypto.randomUUID()`; timestamps are `Date.now()` integers (`created_at`, `updated_at`).
 - Throw `apiError(status, message)` from handlers and helpers; Hono turns it into the JSON response.
 - Existing venue/search routes keep their original inline style; do not change their response shapes.

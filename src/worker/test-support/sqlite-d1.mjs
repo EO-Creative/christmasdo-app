@@ -16,6 +16,9 @@ import { DatabaseSync } from "node:sqlite";
 
 const defaultMigrationsDir = new URL("../../../migrations/", import.meta.url);
 
+/** D1's limit on bound parameters per statement; the adapter enforces it so tests catch overruns. */
+export const MAX_BOUND_PARAMETERS = 100;
+
 /** Converts a D1 bind value to one node:sqlite accepts (D1 stores booleans as 0/1). */
 function toSqliteValue(value) {
 	if (value === undefined) throw new TypeError("D1_TYPE_ERROR: Type 'undefined' not supported for value 'undefined'");
@@ -38,6 +41,10 @@ class TestD1PreparedStatement {
 	}
 
 	bind(...values) {
+		// Like D1: at most 100 bound parameters per statement (use json_each(?) for long lists).
+		if (values.length > MAX_BOUND_PARAMETERS) {
+			throw new Error(`D1_ERROR: too many SQL variables (${values.length} bound; D1 allows ${MAX_BOUND_PARAMETERS})`);
+		}
 		return new TestD1PreparedStatement(this.#database, this.#sql, values.map(toSqliteValue));
 	}
 

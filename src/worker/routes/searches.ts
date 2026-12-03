@@ -127,7 +127,7 @@ searchRoutes.get("/:id", async (c) => {
 			id,
 			createdAt: search.createdAt,
 			// Live venue business profiles, applied now (stored snapshots never carry them).
-			snapshot: { ...search.snapshot, results: await applyLiveProfiles(c.env.DB, search.snapshot.results) },
+			snapshot: { ...search.snapshot, results: await applyLiveProfiles(c.env.DB, search.snapshot.results, search.snapshot.anchor ?? search.snapshot.location) },
 			shortlist,
 		});
 	} catch {

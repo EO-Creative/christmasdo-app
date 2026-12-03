@@ -179,9 +179,10 @@ businessRoutes.post("/claims", async (c) => {
 				db.prepare(`INSERT INTO venue_claims (id, venue_id, user_id, method, status, note, created_at, decided_at)
 					VALUES (?, ?, ?, 'email_domain', 'approved', ?, ?, ?)`).bind(claimId, venue.id, user.id, note, now, now),
 				db.prepare("INSERT INTO venue_managers (venue_id, user_id, role, created_at) VALUES (?, ?, 'owner', ?)").bind(venue.id, user.id, now),
-				// Owner now; public only after a site admin's first publish review.
+				// Owner now; public only after a site admin's review (also when it was already published, so a
+				// new owner's edits never go live unreviewed).
 				db.prepare(`UPDATE venues SET status = 'pending_review', review_reason = 'domain_match', updated_at = ?
-					WHERE id = ? AND status = 'draft'`).bind(now, venue.id),
+					WHERE id = ? AND status IN ('draft', 'published', 'pending_review')`).bind(now, venue.id),
 			]);
 		} catch {
 			// Someone became the owner a moment ago (one owner per venue): fall back to review.

@@ -136,9 +136,12 @@ adminRoutes.post("/claims/:claimId/decision", async (c) => {
 				.bind(claim.venue_id, owner, ...guard)] : []),
 			db.prepare(`INSERT INTO venue_managers (venue_id, user_id, role, created_at) SELECT ?, ?, 'owner', ? WHERE ${approvedHere}
 				ON CONFLICT (venue_id, user_id) DO UPDATE SET role = 'owner'`).bind(claim.venue_id, claim.user_id, now, ...guard),
-			// A site admin approving the claim is the venue's first publish review.
+			// A site admin approving the claim is the venue's first publish review. A published venue changing
+			// hands goes back to review, so the new owner's edits aren't live unreviewed.
 			db.prepare(`UPDATE venues SET status = 'published', reviewed_at = ?, review_reason = NULL, changed_since_review = 0, updated_at = ?
 				WHERE id = ? AND status = 'draft' AND ${approvedHere}`).bind(now, now, claim.venue_id, ...guard),
+			...(transfer ? [db.prepare(`UPDATE venues SET status = 'pending_review', review_reason = 'new_owner', updated_at = ?
+				WHERE id = ? AND status = 'published' AND ${approvedHere}`).bind(now, claim.venue_id, ...guard)] : []),
 		]);
 	} catch {
 		throw apiError(409, "The venue's owner changed while you were deciding. Reload and try again.");
@@ -194,7 +197,9 @@ adminRoutes.post("/venues/:venueId/owner", async (c) => {
 			VALUES (?, ?, ?, 'admin_assigned', 'approved', ?, ?, ?)`).bind(crypto.randomUUID(), venue.id, target, now, now, admin.id),
 		db.prepare(`UPDATE venue_claims SET status = 'approved', decided_at = ?, decided_by_user_id = ?
 			WHERE venue_id = ? AND user_id = ? AND status = 'pending'`).bind(now, admin.id, venue.id, target),
-		db.prepare("UPDATE venues SET updated_at = ? WHERE id = ?").bind(now, venue.id),
+		// A published venue changing hands goes back to review (the new owner's edits aren't live unreviewed).
+		db.prepare(`UPDATE venues SET status = CASE WHEN status = 'published' THEN 'pending_review' ELSE status END,
+			review_reason = CASE WHEN status = 'published' THEN 'new_owner' ELSE review_reason END, updated_at = ? WHERE id = ?`).bind(now, venue.id),
 	]);
 	const updated = await findVenue(db, venue.id);
 	noStore(c);

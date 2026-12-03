@@ -642,3 +642,105 @@ test("account deletion guards are atomic and the audit row only exists when the 
 	assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM role_audit").get().n, 0, "no audit row for a refused deletion");
 	assert.ok(other);
 });
+
+/* ----- Re-review fixes ----- */
+
+test("a forged snapshot entry with a real source key shows the trusted profile's identity, not its own", async () => {
+	const DB = createTestD1();
+	const cookie = await signIn(DB, "manager@kingsarms.co.uk");
+	const venueId = (await claimKingsArms(DB, cookie)).data.venue.id;
+	publish(DB, venueId);
+	DB.sqlite.prepare("UPDATE venues SET listing_status = 'comped', phone = '01904 000000' WHERE id = ?").run(venueId);
+	const forged = {
+		id: "51aaa1", sourceKey: "osm:node/123", type: "node", lat: 1, lon: 1, distance: 1, address: "Scam Street", category: "pub",
+		tags: { name: "Totally The Kings Arms", website: "https://evil.example.net", phone: "+44 7000 666666", price: "Free beer", capacity: "9999", "addr:street": "Scam Street" },
+	};
+	const snapshot = {
+		location: { label: "York", lat: centre.lat, lon: centre.lon }, groupSize: 10, radiusKm: 1, types: ["drinks"],
+		results: { activities: [], food: [], drinks: [forged] },
+	};
+	const saved = await call(DB, "POST", "/api/searches", { body: snapshot });
+	const read = await call(DB, "GET", `/api/searches/${saved.data.id}`);
+	const venue = read.data.snapshot.results.drinks[0];
+	assert.equal(venue.verified, true);
+	assert.equal(venue.tags.name, "The Kings Arms");
+	assert.equal(venue.tags.website, "https://www.kingsarms.co.uk/menu");
+	assert.equal(venue.tags.phone, "01904 000000");
+	assert.equal(venue.tags.price, undefined);
+	assert.equal(venue.tags.capacity, undefined);
+	assert.equal(venue.tags["addr:street"], undefined);
+	assert.equal(venue.address, "The Kings Arms, High Street, York");
+	assert.deepEqual([venue.lat, venue.lon], [centre.lat, centre.lon]);
+	assert.ok(venue.distance < 1, "distance is recomputed from the snapshot's centre");
+	assert.equal(venue.id, "51aaa1", "the shortlist id is kept");
+});
+
+test("large shared searches stay under D1's 100-parameter limit", async () => {
+	const DB = createTestD1();
+	const cookie = await signIn(DB, "manager@kingsarms.co.uk");
+	const venueId = (await claimKingsArms(DB, cookie)).data.venue.id;
+	publish(DB, venueId);
+	DB.sqlite.prepare("UPDATE venues SET listing_status = 'comped' WHERE id = ?").run(venueId);
+	const filler = (index) => ({
+		id: `51f${index}`, sourceKey: `osm:node/${1000 + index}`, type: "node", lat: centre.lat, lon: centre.lon, distance: 5, address: "", category: "pub",
+		tags: { name: `Pub ${index}` },
+	});
+	const drinks = [...Array.from({ length: 150 }, (_, index) => filler(index)), { ...filler(999), id: "51aaa1", sourceKey: "osm:node/123", tags: { name: "x" } }];
+	const food = Array.from({ length: 150 }, (_, index) => ({ ...filler(index + 200), id: `venue:${crypto.randomUUID()}`, sourceKey: undefined }));
+	const saved = await call(DB, "POST", "/api/searches", {
+		body: { location: { label: "York", lat: centre.lat, lon: centre.lon }, groupSize: 10, radiusKm: 1, types: ["food", "drinks"], results: { activities: [], food, drinks } },
+	});
+	assert.equal(saved.status, 201);
+	const read = await call(DB, "GET", `/api/searches/${saved.data.id}`);
+	assert.equal(read.data.snapshot.results.drinks.find((venue) => venue.verified)?.tags.name, "The Kings Arms");
+});
+
+test("the test D1 adapter refuses more than 100 bound parameters, like D1", () => {
+	const DB = createTestD1();
+	assert.throws(() => DB.prepare("SELECT 1").bind(...Array(101).fill(1)), /too many SQL variables/);
+	assert.doesNotThrow(() => DB.prepare("SELECT 1").bind(...Array(100).fill(1)));
+});
+
+test("gaining ownership of a published venue sends it back to review", async () => {
+	const DB = createTestD1();
+	const admin = await makeAdmin(DB, "admin@christmasdo.test");
+	// An ownerless published venue (its owner left), claimed again by email domain.
+	const first = await signIn(DB, "landlord@gmail.com");
+	const claimId = (await claimKingsArms(DB, first)).data.claim.id;
+	await call(DB, "POST", `/api/admin/claims/${claimId}/decision`, { cookie: admin, body: { decision: "approve" } });
+	const venueId = DB.sqlite.prepare("SELECT id FROM venues").get().id;
+	assert.equal(DB.sqlite.prepare("SELECT status FROM venues").get().status, "published");
+	assert.equal((await call(DB, "DELETE", "/api/auth/me", { cookie: first })).status, 200);
+	publish(DB, venueId); // an admin re-published it while ownerless
+	const domain = await signIn(DB, "manager@kingsarms.co.uk");
+	const claimed = await claimKingsArms(DB, domain);
+	assert.equal(claimed.data.claim.status, "approved");
+	assert.equal(claimed.data.venue.status, "pending_review");
+	assert.equal(claimed.data.venue.review.reason, "domain_match");
+
+	// An admin assigning a new owner to a published venue.
+	publish(DB, venueId);
+	await signIn(DB, "successor@gmail.com");
+	const assigned = await call(DB, "POST", `/api/admin/venues/${venueId}/owner`, { cookie: admin, body: { email: "successor@gmail.com" } });
+	assert.equal(assigned.data.venue.status, "pending_review");
+	assert.equal(assigned.data.venue.review.reason, "new_owner");
+
+	// Approving a transfer claim on a published venue.
+	publish(DB, venueId);
+	const third = await signIn(DB, "third@gmail.com");
+	const transferClaim = (await claimKingsArms(DB, third)).data.claim.id;
+	await call(DB, "POST", `/api/admin/claims/${transferClaim}/decision`, { cookie: admin, body: { decision: "approve", transferOwnership: true } });
+	assert.deepEqual({ ...DB.sqlite.prepare("SELECT status, review_reason FROM venues").get() }, { status: "pending_review", review_reason: "new_owner" });
+});
+
+test("only the deletion guard's own failure becomes the friendly 409", async () => {
+	const DB = createTestD1();
+	const cookie = await signIn(DB, "plain@christmasdo.test");
+	const original = DB.batch.bind(DB);
+	DB.batch = async () => {
+		DB.batch = original;
+		throw new Error("D1_ERROR: CHECK constraint failed: something else");
+	};
+	const response = await call(DB, "DELETE", "/api/auth/me", { cookie });
+	assert.equal(response.status, 500, "an unrelated CHECK failure is not reported as the last-admin rule");
+});
