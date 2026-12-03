@@ -63,7 +63,8 @@ function referenceKeys(value: unknown): string[] | undefined {
 		const categories = categorySet(reference.categories);
 		const keywords = categorySet(reference.keywords);
 		if (!categories || !keywords || (reference.placeId !== undefined && typeof reference.placeId !== "string")) return undefined;
-		keys.push(JSON.stringify([reference.name.toLocaleLowerCase(), reference.source, reference.placeId ?? null, categories, keywords]));
+		if (reference.sourceKey !== undefined && typeof reference.sourceKey !== "string") return undefined;
+		keys.push(JSON.stringify([reference.name.toLocaleLowerCase(), reference.source, reference.placeId ?? null, reference.sourceKey ?? null, categories, keywords]));
 	}
 	return keys.sort();
 }

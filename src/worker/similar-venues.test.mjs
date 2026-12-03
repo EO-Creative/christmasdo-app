@@ -47,7 +47,7 @@ test("a nearby place becomes a reference with taxonomy categories and OSM-tag ke
 	const reference = referenceFromPlace("Flight Club", flightClub.properties);
 	assert.deepEqual(reference, {
 		name: "Flight Club", source: "nearby", types: ["drinks"], categories: ["catering.bar"], keywords: ["cocktails", "darts"],
-		placeId: "51fc", address: "2 Cardinal Place, London",
+		placeId: "51fc", sourceKey: "geoapify:51fc", address: "2 Cardinal Place, London",
 	});
 	const indian = referenceFromPlace("Dishoom", { name: "Dishoom", place_id: "d1", categories: ["catering.restaurant"], datasource: { raw: { cuisine: "indian;regional" } } });
 	assert.deepEqual(indian.categories, ["catering.restaurant.indian", "catering.restaurant.regional"]);
@@ -291,4 +291,23 @@ test("social-game bars come from every bar category even when Drinks is narrowed
 	});
 	assert.ok(queried.includes("adult.nightclub"));
 	assert.ok(queried.includes("catering.bar,catering.biergarten,catering.pub,adult.nightclub"));
+});
+
+test("an excluded example venue stays out even as an injected business profile", async () => {
+	const DB = createTestD1();
+	const now = Date.now();
+	const insert = DB.sqlite.prepare(`INSERT INTO venues (id, source_key, name, lat, lon, venue_type, category, status, listing_status, created_at, updated_at)
+		VALUES (?, ?, ?, 51.5, -0.13, 'drinks', 'catering.bar', 'published', 'comped', ?, ?)`);
+	insert.run(crypto.randomUUID(), "osm:node/42", "The Crown Bar & Kitchen", now, now);
+	insert.run(crypto.randomUUID(), null, "Crown Inn", now, now);
+	const crown = { name: "The Crown", source: "nearby", types: ["drinks"], categories: ["catering.bar"], keywords: [], placeId: "c1", sourceKey: "osm:node/42" };
+	const intent = { ...parseSearchIntent("drinks"), referenceVenues: [crown] };
+	await withFetch(() => Response.json({ features: [] }), async () => {
+		const params = new URLSearchParams({ lat: "51.5", lon: "-0.13", types: "drinks", groupSize: "10", radiusKm: "5", intent: JSON.stringify(intent) });
+		const response = await app.request(`/api/venues?${params}`, {}, { GEOAPIFY_API_KEY: "k", DB });
+		assert.equal(response.status, 200);
+		const { results } = await response.json();
+		assert.deepEqual(results.drinks.map((venue) => venue.tags.name), ["Crown Inn"]);
+		assert.match(results.drinks[0].id, /^venue:/);
+	});
 });

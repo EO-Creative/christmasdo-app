@@ -3,6 +3,8 @@ import {
 	type KnownVenue, type TaxonomyCategory, type VenueType,
 } from "./venue-taxonomy.ts";
 
+import { isVenueSourceKey } from "./venue-key.ts";
+
 export type { VenueType } from "./venue-taxonomy.ts";
 
 /** Where a reference venue's description came from. */
@@ -21,6 +23,8 @@ export interface ReferenceVenue {
 	keywords: string[];
 	/** Geoapify place id of the nearby match (excluded from results). */
 	placeId?: string;
+	/** Stable identity of the nearby match (src/shared/venue-key.ts), so a business-profile copy is excluded too. */
+	sourceKey?: string;
 	/** Address of the nearby match, for display. */
 	address?: string;
 }
@@ -111,14 +115,15 @@ export function isValidReferenceName(value: unknown): value is string {
 }
 
 export function isReferenceVenue(value: unknown): value is ReferenceVenue {
-	if (!isRecord(value) || !hasOnlyKeys(value, ["name", "source", "types", "categories", "keywords"], ["placeId", "address"])) return false;
+	if (!isRecord(value) || !hasOnlyKeys(value, ["name", "source", "types", "categories", "keywords"], ["placeId", "sourceKey", "address"])) return false;
 	if (!isValidReferenceName(value.name) || !["nearby", "knowledge", "unknown"].includes(value.source as string)) return false;
 	if (!allowedArray(value.types, allowedVenueTypes) || !allowedArray(value.categories, allCategories, 8) ||
 		!allowedArray(value.keywords, allowedKeywords, 8)) return false;
 	if (value.placeId !== undefined && (typeof value.placeId !== "string" || !/^[A-Za-z0-9_-]{1,200}$/.test(value.placeId))) return false;
+	if (value.sourceKey !== undefined && !isVenueSourceKey(value.sourceKey)) return false;
 	if (value.address !== undefined && (typeof value.address !== "string" || value.address.length < 1 || value.address.length > 200 ||
 		/[\p{Cc}<>]/u.test(value.address))) return false;
-	return value.source === "nearby" || (value.placeId === undefined && value.address === undefined);
+	return value.source === "nearby" || (value.placeId === undefined && value.sourceKey === undefined && value.address === undefined);
 }
 
 const filterKeys = ["types", "activityCategories", "cuisineCategories", "socialGames"];

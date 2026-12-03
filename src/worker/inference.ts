@@ -213,6 +213,7 @@ export function combineReference(name: string, nearby?: ReferenceVenue, modelKno
 			name: displayName, source: "nearby", types: typesOf(categories, keywords, [...nearby.types, ...(knowledge?.types ?? [])]),
 			categories, keywords,
 			...(nearby.placeId ? { placeId: nearby.placeId } : {}),
+			...(nearby.sourceKey ? { sourceKey: nearby.sourceKey } : {}),
 			...(nearby.address ? { address: nearby.address } : {}),
 		};
 	}

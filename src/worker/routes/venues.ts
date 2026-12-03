@@ -10,7 +10,7 @@ import {
 import { isRecord } from "../lib/validation.ts";
 import { isRadiusKm, radiusOptionsSentence } from "../../shared/venue-search.ts";
 import { withVenueProfiles } from "../lib/venues.ts";
-import { isReferencePlace, rankCandidates, similarityScore } from "../lib/venue-ranking.ts";
+import { isReferencePlace, isReferenceResult, rankCandidates, similarityScore } from "../lib/venue-ranking.ts";
 
 export const venueRoutes = new Hono<AppEnv>();
 
@@ -149,6 +149,10 @@ venueRoutes.get("/", async (c) => {
 		});
 		// Business profiles merge after the cache, so edits and listing changes show immediately.
 		const withProfiles = await withVenueProfiles(c.env.DB, results, { latitude, longitude, radiusKm, groupSize, types: types as VenueType[], intent });
+		// Example venues ("like X") stay out, including a business profile injected for the same place.
+		if (intent.referenceVenues?.length) {
+			for (const type of venueTypes) withProfiles[type] = (withProfiles[type] ?? []).filter((venue) => !isReferenceResult(venue, intent));
+		}
 		return c.json({ results: withProfiles });
 	} catch (error) {
 		if (error instanceof Error && error.message === "Venue search returned an invalid response.") {

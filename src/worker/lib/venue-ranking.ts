@@ -39,6 +39,20 @@ export function isReferencePlace(properties: unknown, intent: Pick<SearchIntent,
 	});
 }
 
+/**
+ * The same check for a finished result, including business-profile venues merged after the search
+ * ("venue:<uuid>" ids): matched by the reference's place id or source key, then by the name rules above.
+ */
+export function isReferenceResult(
+	venue: { id: string; sourceKey?: string; tags: { name?: string } },
+	intent: Pick<SearchIntent, "referenceVenues">,
+): boolean {
+	const references = intent.referenceVenues ?? [];
+	if (!references.length) return false;
+	if (references.some((reference) => reference.sourceKey && reference.sourceKey === venue.sourceKey)) return true;
+	return isReferencePlace({ name: venue.tags.name, place_id: venue.id }, intent);
+}
+
 /** Higher is a better match. 0 when the intent has no keywords or example venues. */
 export function similarityScore(properties: unknown, intent: Pick<SearchIntent, "keywords" | "referenceVenues">): number {
 	const keywords = intent.keywords ?? [];

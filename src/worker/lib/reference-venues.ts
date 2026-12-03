@@ -6,6 +6,7 @@
 import type { ReferenceVenue, VenueType } from "../../shared/search-intent.ts";
 import { isReferenceVenue, MAX_REFERENCE_VENUES } from "../../shared/search-intent.ts";
 import { cuisineCategoriesFromTag, keywordsFromPlaceTags, taxonomyIdsForPlaceCategories } from "../../shared/venue-taxonomy.ts";
+import { venueSourceKey } from "../../shared/venue-key.ts";
 import { isRecord } from "./validation.ts";
 
 /** Search this far around the location for the named venue (it does not have to be inside the search radius). */
@@ -58,12 +59,13 @@ export function referenceFromPlace(name: string, properties: unknown): Reference
 	const types = typesForPlaceCategories([...categories, ...ids]);
 	if (!types.length) return undefined;
 	const placeId = typeof properties.place_id === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(properties.place_id) ? properties.place_id : undefined;
+	const sourceKey = venueSourceKey(properties.place_id, raw);
 	const addressText = [properties.address_line2, properties.formatted, properties.address_line1]
 		.find((part): part is string => typeof part === "string" && part.trim().length > 0);
 	const address = addressText?.replace(/[\p{Cc}<>]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 200);
 	return {
 		name, source: "nearby", types, categories: ids, keywords: keywordsFromPlaceTags(raw).slice(0, 8),
-		...(placeId ? { placeId } : {}), ...(address ? { address } : {}),
+		...(placeId ? { placeId } : {}), ...(sourceKey ? { sourceKey } : {}), ...(address ? { address } : {}),
 	};
 }
 
