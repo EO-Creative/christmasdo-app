@@ -23,7 +23,7 @@ import { Hono, type Context } from "hono";
 import type { AppEnv } from "../types.ts";
 import { apiError, noStore, readJsonObject, rejectUnknownKeys, requireDb } from "../lib/http.ts";
 import { getMember, isAdmin, requireAdmin, requireParty } from "../lib/party-auth.ts";
-import { isOnApp, onAppSql } from "../lib/members.ts";
+import { hasDeviceSql, isOnApp, onAppSql } from "../lib/members.ts";
 import type { PartyMemberRow, PartyRow } from "../lib/parties.ts";
 import { isValidIsoDate, isValidUuid, optionalText } from "../lib/validation.ts";
 import {
@@ -100,9 +100,11 @@ function parseMemberId(value: unknown, label = "The member id"): string {
 	return value.toLowerCase();
 }
 
-async function loadPartyMember(db: D1Database, partyId: string, memberId: string): Promise<PartyMemberRow> {
-	const member = await db.prepare("SELECT id, party_id, browser_id, name, created_at FROM party_members WHERE id = ? AND party_id = ?")
-		.bind(memberId, partyId).first<PartyMemberRow>();
+async function loadPartyMember(db: D1Database, partyId: string, memberId: string): Promise<PartyMemberRow & { has_device: number }> {
+	// has_device: linked through member_devices (0012), so isOnApp() counts multi-device members.
+	const member = await db.prepare(`SELECT m.id, m.party_id, m.browser_id, m.name, m.created_at, ${hasDeviceSql("m")} AS has_device
+		FROM party_members m WHERE m.id = ? AND m.party_id = ?`)
+		.bind(memberId, partyId).first<PartyMemberRow & { has_device: number }>();
 	if (!member) throw apiError(404, "That person is not part of this party.");
 	return member;
 }

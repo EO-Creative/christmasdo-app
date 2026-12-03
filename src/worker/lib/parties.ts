@@ -27,6 +27,8 @@ export interface PartyMemberRow {
 	browser_id: string | null;
 	name: string;
 	created_at: number;
+	/** 0012: 1 while a device-less row may be picked by "I'm <name>"; 0 once it has ever been claimed. */
+	claimable?: 0 | 1;
 }
 
 /** Public party shape returned by the API. Never includes the admin token hash. */
@@ -80,4 +82,94 @@ export function toMemberDto(row: Pick<PartyMemberRow, "id" | "name">): PartyMemb
 export async function loadParty(db: D1Database, partyId: string): Promise<PartyRow | undefined> {
 	const row = await db.prepare(`SELECT ${PARTY_COLUMNS} FROM parties WHERE id = ?`).bind(partyId).first<PartyRow>();
 	return row ?? undefined;
+}
+
+export const MAX_DEVICES_PER_MEMBER = 10;
+
+/** SQL condition binding (party id, member id, member id): the member is part of a drawn Secret Santa. */
+export const IN_DRAWN_SANTA_SQL = `EXISTS (SELECT 1 FROM santa_assignments sa WHERE sa.party_id = ?
+	AND (sa.giver_member_id = ? OR sa.receiver_member_id = ?))`;
+
+/** Feature data that blocks deleting (or, for the Secret Santa draw, unlinking) a member. */
+export interface MemberBlockers {
+	expenses: boolean;
+	payments: boolean;
+	santa: boolean;
+}
+
+export async function loadMemberBlockers(db: D1Database, partyId: string, memberId: string): Promise<MemberBlockers> {
+	const row = await db.prepare(`
+		SELECT
+			(EXISTS (SELECT 1 FROM expenses e WHERE e.party_id = ? AND e.paid_by_member_id = ?)
+				OR EXISTS (SELECT 1 FROM expense_shares s JOIN expenses e ON e.id = s.expense_id WHERE e.party_id = ? AND s.member_id = ?)) AS expenses,
+			EXISTS (SELECT 1 FROM payments p WHERE p.party_id = ? AND (p.from_member_id = ? OR p.to_member_id = ?)) AS payments,
+			${IN_DRAWN_SANTA_SQL} AS santa
+	`).bind(partyId, memberId, partyId, memberId, partyId, memberId, memberId, partyId, memberId, memberId)
+		.first<{ expenses: number; payments: number; santa: number }>();
+	return { expenses: Boolean(row?.expenses), payments: Boolean(row?.payments), santa: Boolean(row?.santa) };
+}
+
+function joinList(items: readonly string[]): string {
+	return items.length <= 1 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+
+/**
+ * A specific 409 message for a member who can't be removed (or unlinked), or `undefined` when nothing
+ * blocks it. `self` words it in the second person ("You can't leave yet: …"); `byOrganiser` means the
+ * caller can fix it themselves rather than asking the organiser.
+ */
+export function blockedRemovalMessage(
+	blockers: MemberBlockers, { name, self, byOrganiser }: { name: string; self: boolean; byOrganiser: boolean },
+): string | undefined {
+	const reasons: string[] = [];
+	const fixes: string[] = [];
+	if (blockers.santa) {
+		reasons.push(self ? "you’re in the drawn Secret Santa" : "they’re in the drawn Secret Santa");
+		fixes.push("reset the draw");
+	}
+	if (blockers.expenses) {
+		reasons.push(self ? "you’re part of budget expenses" : "they’re part of budget expenses");
+		fixes.push(self && !byOrganiser ? "take you out of those expenses" : self ? "take yourself out of those expenses" : "take them out of those expenses");
+	}
+	if (blockers.payments) {
+		reasons.push(self ? "you have recorded settle-up payments" : "they have recorded settle-up payments");
+		fixes.push("delete those payments");
+	}
+	if (reasons.length === 0) return undefined;
+	if (self && !byOrganiser) {
+		const fix = fixes.length === 1 && blockers.santa ? "reset it" : joinList(fixes);
+		return `You can’t leave yet: ${joinList(reasons)} — ask the organiser to ${fix}.`;
+	}
+	const fix = joinList(fixes);
+	const lead = self ? "You can’t leave yet" : `${name} can’t be removed yet`;
+	return `${lead}: ${joinList(reasons)}. ${fix.charAt(0).toUpperCase()}${fix.slice(1)} first.`;
+}
+
+/**
+ * Detaches every device from a member (party_members.browser_id and member_devices) and takes them out
+ * of an undrawn Secret Santa, atomically. Refuses (returns false) while the member is in a drawn Secret
+ * Santa, so a drawn participant can't vanish and their match can't pass to whoever links the row next.
+ * `reopen` (organiser only) makes the row claimable again and clears notes the member wrote
+ * themselves; otherwise the row stays closed (claimable = 0). Returns false when nothing was unlinked
+ * because of the draw or the member is missing; callers distinguish the two.
+ */
+export async function unlinkMemberDevices(
+	db: D1Database, partyId: string, memberId: string, { reopen }: { reopen: boolean },
+): Promise<boolean> {
+	const notInDraw = `NOT ${IN_DRAWN_SANTA_SQL}`;
+	const guard = [partyId, memberId, memberId];
+	const [updated] = await db.batch([
+		db.prepare(`
+			UPDATE party_members SET browser_id = NULL, claimable = ?,
+				dietary_notes = CASE WHEN ? = 1 AND dietary_notes_by_organiser = 0 THEN NULL ELSE dietary_notes END,
+				accessibility_notes = CASE WHEN ? = 1 AND accessibility_notes_by_organiser = 0 THEN NULL ELSE accessibility_notes END
+			WHERE id = ? AND party_id = ? AND ${notInDraw}
+		`).bind(reopen ? 1 : 0, reopen ? 1 : 0, reopen ? 1 : 0, memberId, partyId, ...guard),
+		db.prepare(`DELETE FROM member_devices WHERE member_id = ? AND party_id = ? AND ${notInDraw}`)
+			.bind(memberId, partyId, ...guard),
+		// Nobody can see a match without a device; whoever links the row next opts in again.
+		db.prepare(`DELETE FROM santa_participants WHERE member_id = ? AND party_id = ? AND ${notInDraw}`)
+			.bind(memberId, partyId, ...guard),
+	]);
+	return (updated.meta.changes ?? 0) > 0;
 }

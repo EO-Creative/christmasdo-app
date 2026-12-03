@@ -87,13 +87,26 @@ export async function requireAdmin(c: Context<AppEnv>, partyId: string): Promise
 	return party;
 }
 
-/** The `party_members` row for the calling browser, or `undefined` if it has not joined (or sent no id). */
+/**
+ * The `party_members` row for the calling browser, or `undefined` if it has not joined (or sent no id).
+ * A browser belongs to a member either as the member's own `browser_id` or as an extra device in
+ * `member_devices` (e.g. the organiser's second device, 0012).
+ */
 export async function getMember(c: Context<AppEnv>, partyId: string): Promise<PartyMemberRow | undefined> {
 	const browserId = getBrowserId(c);
 	if (!browserId || !isValidUuid(partyId)) return undefined;
-	const row = await requireDb(c).prepare(
-		"SELECT * FROM party_members WHERE party_id = ? AND browser_id = ?",
-	).bind(partyId, browserId).first<PartyMemberRow>();
+	return findMemberByBrowser(requireDb(c), partyId, browserId);
+}
+
+/** The member a browser id belongs to within a party (own browser_id or a linked device). */
+export async function findMemberByBrowser(db: D1Database, partyId: string, browserId: string): Promise<PartyMemberRow | undefined> {
+	const row = await db.prepare(`
+		SELECT * FROM party_members
+		WHERE party_id = ? AND (browser_id = ?
+			OR id = (SELECT member_id FROM member_devices WHERE party_id = ? AND browser_id = ?))
+		ORDER BY browser_id = ? DESC
+		LIMIT 1
+	`).bind(partyId, browserId, partyId, browserId, browserId).first<PartyMemberRow>();
 	return row ?? undefined;
 }
 

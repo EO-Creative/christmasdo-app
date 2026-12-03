@@ -61,7 +61,17 @@ Cloudflare serves `index.html` for unknown navigation paths (`not_found_handling
 
 - **Browser id**: random UUID in localStorage `christmasdo-voter-id` (`getBrowserId()`), sent as
   `X-Browser-Id`. It is also the shortlist `voterId`. Lightweight, link-based identity, not sign-in.
-- **Member**: a `party_members` row binding a browser id to a display name. `me` in the client.
+- **Member**: a `party_members` row binding a browser id to a display name. `me` in the client. A member
+  may have extra devices in `member_devices` (0012; e.g. the organiser's phone, linked via the organiser
+  link `#admin=<token>&member=<memberId>` → `POST /members/:id/devices`). Always resolve the caller with
+  `getMember` and test "on the app" with `onAppSql()`/`isOnApp()` (lib/members.ts; rows for `isOnApp` need `hasDeviceSql() AS has_device`) — never `browser_id IS NOT NULL`.
+- **Claiming**: organiser-added rows (`browser_id` NULL) are offered as "I'm <name>" only while
+  `claimable = 1`. A claim sets it to 0 and a self-leave keeps it 0, so nobody inherits someone else's
+  RSVP, notes, budget or Secret Santa match; only the organiser re-opens a row (`/guests/:id/unlink`
+  with `{ reopen: true }`, which also clears notes the member wrote). Unlinking/leaving is refused while
+  the member is in a drawn Secret Santa.
+- **Venue votes** on a party's search are stored per member (`member:<memberId>`), so a member's devices
+  share one vote; standalone searches stay per browser.
 - **Organiser/admin**: creating a party returns `adminToken` once; only its SHA-256 is stored. The client
   keeps it in localStorage `christmasdo-admin:<partyId>` and sends `X-Party-Admin`. Membership does
   **not** imply admin and admin does not imply membership.

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "../components/Link";
 import { ApiRequestError, errorMessage, requestJson } from "../lib/api";
 import { consumeAdminHash, getAdminToken, getBrowserId, rememberParty } from "../lib/storage";
@@ -15,6 +15,8 @@ type LoadState =
 export function PartyProvider({ partyId, children }: { partyId: string; children: ReactNode }) {
 	const [state, setState] = useState<LoadState>({ status: "loading" });
 	const browserId = useMemo(() => getBrowserId(), []);
+	// Member id from an organiser link (`#admin=…&member=…`): link this device to it once loaded.
+	const pendingDeviceMember = useRef<string | undefined>(undefined);
 
 	const api = useCallback(<T,>(path: string, init: PartyApiInit = {}): Promise<T> => {
 		const { json, headers, ...rest } = init;
@@ -28,7 +30,17 @@ export function PartyProvider({ partyId, children }: { partyId: string; children
 
 	const refresh = useCallback(async () => {
 		try {
-			const data = await api<PartyResponse>(`/api/parties/${encodeURIComponent(partyId)}`);
+			let data = await api<PartyResponse>(`/api/parties/${encodeURIComponent(partyId)}`);
+			const linkTo = pendingDeviceMember.current;
+			pendingDeviceMember.current = undefined;
+			if (linkTo && data.isAdmin && !data.me && data.members.some((member) => member.id === linkTo)) {
+				try {
+					await api(`/api/parties/${encodeURIComponent(partyId)}/members/${encodeURIComponent(linkTo)}/devices`, { method: "POST" });
+					data = await api<PartyResponse>(`/api/parties/${encodeURIComponent(partyId)}`);
+				} catch {
+					// Not fatal: the join prompt lets the organiser pick who they are.
+				}
+			}
 			setState({ status: "ready", data });
 			rememberParty({ id: data.party.id, name: data.party.name, eventDate: data.party.eventDate });
 		} catch (error) {
@@ -42,7 +54,8 @@ export function PartyProvider({ partyId, children }: { partyId: string; children
 	}, [api, partyId]);
 
 	useEffect(() => {
-		consumeAdminHash(partyId);
+		const memberFromLink = consumeAdminHash(partyId);
+		if (memberFromLink) pendingDeviceMember.current = memberFromLink;
 		setState({ status: "loading" });
 		void refresh();
 		const onVisible = () => {

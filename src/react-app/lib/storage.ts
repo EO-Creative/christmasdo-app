@@ -70,14 +70,16 @@ export function setAdminToken(partyId: string, token: string | null): void {
 }
 
 /**
- * Reads an organiser token from `#admin=<token>` (the "organiser link"), stores it and strips it
- * from the address bar so it is not bookmarked or shared by accident.
+ * Reads an organiser token from `#admin=<token>[&member=<memberId>]` (the "organiser link"), stores
+ * the token and strips the hash from the address bar so it is not bookmarked or shared by accident.
+ * Returns the organiser's member id when the link carries one (this device should be linked to it).
  */
-export function consumeAdminHash(partyId: string): void {
-	const match = /^#admin=([\w-]{43})$/.exec(window.location.hash);
-	if (!match) return;
+export function consumeAdminHash(partyId: string): string | undefined {
+	const match = /^#admin=([\w-]{43})(?:&member=([\da-f-]{36}))?$/i.exec(window.location.hash);
+	if (!match) return undefined;
 	setAdminToken(partyId, match[1]);
 	window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+	return match[2] && isUuid(match[2]) ? match[2].toLowerCase() : undefined;
 }
 
 /* ----- Recently viewed parties ----- */

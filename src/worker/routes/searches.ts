@@ -9,6 +9,24 @@ import { isRecord, isValidShareId, isValidUuid } from "../lib/validation.ts";
 
 export const searchRoutes = new Hono<AppEnv>();
 
+/**
+ * Votes on a party's search count once per member, not once per browser: when the voter id (the
+ * client's browser id) belongs to a member of the search's party — on any of their devices — the vote
+ * is stored as `member:<memberId>`. Clients can't send that form (voter ids must be UUIDs), so nobody
+ * can vote as someone else by member id. Standalone searches, and browsers outside the party, keep
+ * per-browser voting unchanged.
+ */
+async function resolveVoterId(db: D1Database, searchId: string, voterId: string): Promise<string> {
+	const browserId = voterId.toLowerCase();
+	const memberId = await db.prepare(`
+		SELECT m.id FROM searches s JOIN party_members m ON m.party_id = s.party_id
+		WHERE s.id = ? AND (m.browser_id = ?
+			OR m.id = (SELECT d.member_id FROM member_devices d WHERE d.party_id = s.party_id AND d.browser_id = ?))
+		LIMIT 1
+	`).bind(searchId, browserId, browserId).first<string>("id");
+	return memberId ? `member:${memberId}` : voterId;
+}
+
 searchRoutes.post("/", async (c) => {
 	if (!c.env.DB) return c.json({ error: "Shared searches are not configured. Set up the Cloudflare D1 database." }, 503);
 	const contentLength = Number(c.req.header("content-length") || 0);
@@ -61,6 +79,7 @@ searchRoutes.get("/:id", async (c) => {
 	try {
 		const search = await readSearch(c.env.DB, id);
 		if (!search) return c.json({ error: "This shared search could not be found." }, 404);
+		const myVoterId = voterId === undefined ? undefined : await resolveVoterId(c.env.DB, id, voterId);
 		const shortlistRows = await c.env.DB.prepare(`
 			SELECT s.venue_id, s.added_at, v.category, v.voter_id
 			FROM shortlist AS s
@@ -93,7 +112,7 @@ searchRoutes.get("/:id", async (c) => {
 			if (row.category && venueTypes.includes(row.category as VenueType)) {
 				const category = row.category as VenueType;
 				entry.votes[category]++;
-				if (row.voter_id === voterId && !entry.votedByMe.includes(category)) entry.votedByMe.push(category);
+				if (myVoterId !== undefined && row.voter_id === myVoterId && !entry.votedByMe.includes(category)) entry.votedByMe.push(category);
 			}
 		}
 		const shortlist = [...shortlistByVenue.values()].sort((first, second) =>
@@ -189,6 +208,7 @@ searchRoutes.post("/:id/votes", async (c) => {
 		const shortlistEntry = await c.env.DB.prepare("SELECT venue_id FROM shortlist WHERE search_id = ? AND venue_id = ?")
 			.bind(id, body.venueId).first();
 		if (!shortlistEntry) return c.json({ error: "Add the venue to the shortlist before voting." }, 409);
+		const voterId = await resolveVoterId(c.env.DB, id, body.voterId);
 		if (body.voted) {
 			await c.env.DB.prepare(`
 				INSERT INTO category_votes (search_id, category, venue_id, voter_id, created_at)
@@ -196,10 +216,10 @@ searchRoutes.post("/:id/votes", async (c) => {
 				ON CONFLICT(search_id, category, voter_id) DO UPDATE SET
 					venue_id = excluded.venue_id,
 					created_at = excluded.created_at
-			`).bind(id, category, body.venueId, body.voterId, Date.now()).run();
+			`).bind(id, category, body.venueId, voterId, Date.now()).run();
 		} else {
 			await c.env.DB.prepare("DELETE FROM category_votes WHERE search_id = ? AND category = ? AND venue_id = ? AND voter_id = ?")
-				.bind(id, category, body.venueId, body.voterId).run();
+				.bind(id, category, body.venueId, voterId).run();
 		}
 		return c.json({ ok: true });
 	} catch {

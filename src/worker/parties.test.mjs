@@ -142,7 +142,7 @@ test("reading a party reports members, the caller's membership and admin status 
 	const anonymous = await call(DB, "GET", `/api/parties/${party.id}`);
 	assert.equal(anonymous.status, 200);
 	assert.equal(anonymous.headers.get("Cache-Control"), "no-store");
-	assert.deepEqual(anonymous.data.members, [{ id: member.id, name: "Olivia" }]);
+	assert.deepEqual(anonymous.data.members, [{ id: member.id, name: "Olivia", onApp: true }]);
 	assert.equal(anonymous.data.me, null);
 	assert.equal(anonymous.data.isAdmin, false);
 	assert.equal(anonymous.data.party.activeSearchId, null);
@@ -241,7 +241,7 @@ test("members can leave, the organiser can remove anyone, and others cannot", as
 	assert.equal((await call(DB, "DELETE", path(gus.id), { browserId: guestBrowser })).status, 200, "self-removal");
 	assert.equal((await call(DB, "DELETE", path(sam.id), { adminToken })).status, 200, "organiser removal");
 	const view = await call(DB, "GET", `/api/parties/${party.id}`, { browserId: guestBrowser });
-	assert.deepEqual(view.data.members, [{ id: organiser.id, name: "Olivia" }]);
+	assert.deepEqual(view.data.members, [{ id: organiser.id, name: "Olivia", onApp: true }]);
 	assert.equal(view.data.me, null);
 
 	DB.sqlite.prepare("DELETE FROM parties WHERE id = ?").run(party.id);

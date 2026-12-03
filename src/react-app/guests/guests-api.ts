@@ -18,6 +18,8 @@ export interface Guest {
 	accessibilityNotes?: string | null;
 	/** Own view only: notes the organiser recorded, which are hidden from the guest. */
 	organiserNoted?: GuestNoteKind[];
+	/** Organiser only: a device-less name anyone can pick from the invite link. */
+	claimable?: boolean;
 }
 
 export type GuestNoteKind = "dietary" | "accessibility";

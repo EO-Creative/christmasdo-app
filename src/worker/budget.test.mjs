@@ -303,10 +303,10 @@ test("people with budget records cannot be removed, so debts cannot be erased", 
 	// Jo (a debtor) tries to leave; the organiser tries to remove Sam (the payer).
 	const leave = await call(DB, "DELETE", `/api/parties/${party.id}/members/${jo.id}`, { browserId: joBrowser });
 	assert.equal(leave.status, 409, leave.text);
-	assert.match(leave.data.error, /^Jo can’t be removed yet/);
+	assert.equal(leave.data.error, "You can’t leave yet: you’re part of budget expenses — ask the organiser to take you out of those expenses.");
 	const removePayer = await call(DB, "DELETE", `/api/parties/${party.id}/members/${sam.id}`, { adminToken });
 	assert.equal(removePayer.status, 409);
-	assert.match(removePayer.data.error, /^Sam/);
+	assert.equal(removePayer.data.error, "Sam can’t be removed yet: they’re part of budget expenses. Take them out of those expenses first.");
 
 	const after = (await call(DB, "GET", base, { browserId: samBrowser })).data;
 	assert.deepEqual(after.balances, before.balances, "nothing was erased");

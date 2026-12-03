@@ -19,6 +19,8 @@ export interface Party {
 export interface PartyMember {
 	id: string;
 	name: string;
+	/** In GET /api/parties/:id `members` only: false for names nobody has picked up on a device yet. */
+	onApp?: boolean;
 }
 
 /** GET /api/parties/:id */

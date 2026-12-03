@@ -12,7 +12,7 @@ import type { PartyMember } from "./types";
 
 /** The default party tab: details, countdown, invite, people and every feature's "at a glance" card. */
 export function Overview() {
-	const { party, partyId, isAdmin, tabHref } = usePartyContext();
+	const { party, partyId, isAdmin, me, tabHref } = usePartyContext();
 	const tabs = usePartyTabs();
 	const now = useNow();
 	const [editing, setEditing] = useState(false);
@@ -74,7 +74,7 @@ export function Overview() {
 							<p className="card-lead">Open this on another device to edit the party there. Keep it private: anyone with it can change details and remove people.</p>
 							<details>
 								<summary>Show organiser link</summary>
-								<CopyLinkField id="organiser-link" label="Organiser link (private)" url={organiserUrl(partyId, adminToken)} />
+								<CopyLinkField id="organiser-link" label="Organiser link (private)" url={organiserUrl(partyId, adminToken, me?.id)} />
 							</details>
 						</section>
 					)}
@@ -110,6 +110,7 @@ function MembersCard() {
 	const { members, me, isAdmin, partyId, api, refresh } = usePartyContext();
 	const [busyId, setBusyId] = useState("");
 	const [status, setStatus] = useState("");
+	const [error, setError] = useState("");
 
 	const remove = async (member: PartyMember) => {
 		const self = member.id === me?.id;
@@ -119,12 +120,13 @@ function MembersCard() {
 		if (!window.confirm(question)) return;
 		setBusyId(member.id);
 		setStatus("");
+		setError("");
 		try {
 			await api(`/api/parties/${partyId}/members/${member.id}`, { method: "DELETE" });
 			await refresh();
 			setStatus(self ? "You left the party." : `${member.name} was removed.`);
 		} catch (caught) {
-			setStatus(errorMessage(caught, "Could not update the guest list."));
+			setError(errorMessage(caught, "Could not update the guest list."));
 		} finally {
 			setBusyId("");
 		}
@@ -154,6 +156,7 @@ function MembersCard() {
 				})}
 			</ul>
 			<p className="field-hint" role="status" aria-live="polite">{status}</p>
+			<div role="alert">{error && <p className="alert alert-error">{error}</p>}</div>
 		</section>
 	);
 }

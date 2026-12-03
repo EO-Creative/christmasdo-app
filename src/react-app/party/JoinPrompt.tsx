@@ -25,7 +25,9 @@ export function JoinPrompt() {
 		}
 	};
 
-	const shown = members.slice(0, 8);
+	// Only people on the app: organiser-added names nobody has picked up appear in the picker instead.
+	const joined = members.filter((member) => member.onApp !== false);
+	const shown = joined.slice(0, 8);
 	return (
 		<section className="card join-card" aria-labelledby="join-heading">
 			<p className="eyebrow">{isAdmin ? "Organiser access on this device" : "You’re invited"}</p>
@@ -37,8 +39,8 @@ export function JoinPrompt() {
 			</ul>
 			{shown.length > 0 && (
 				<p className="join-going">
-					<strong>{members.length} {members.length === 1 ? "person has" : "people have"} joined:</strong>{" "}
-					{shown.map((member) => member.name).join(", ")}{members.length > shown.length ? ` and ${members.length - shown.length} more` : ""}
+					<strong>{joined.length} {joined.length === 1 ? "person has" : "people have"} joined:</strong>{" "}
+					{shown.map((member) => member.name).join(", ")}{joined.length > shown.length ? ` and ${joined.length - shown.length} more` : ""}
 				</p>
 			)}
 			<ClaimGuestPicker />

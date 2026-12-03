@@ -5,15 +5,20 @@
  *   GET    /api/parties/:partyId                 party, members, me, isAdmin
  *   PATCH  /api/parties/:partyId                 organiser-only partial update
  *   POST   /api/parties/:partyId/members         join / rename (idempotent per browser)
+ *   POST   /api/parties/:partyId/members/:memberId/devices  organiser: link this browser to a member
  *   DELETE /api/parties/:partyId/members/:memberId  organiser, or the member themselves
  */
 import { Hono } from "hono";
 import type { AppEnv } from "../types.ts";
 import { apiError, noStore, readJsonObject, rejectUnknownKeys, requireDb } from "../lib/http.ts";
+import { onAppSql } from "../lib/members.ts";
 import {
 	generateAdminToken, getMember, hashToken, isAdmin, requireAdmin, requireBrowserId, requireParty,
 } from "../lib/party-auth.ts";
-import { MAX_PARTY_MEMBERS, toMemberDto, toPartyDto, type PartyMemberRow, type PartyRow } from "../lib/parties.ts";
+import {
+	MAX_DEVICES_PER_MEMBER, MAX_PARTY_MEMBERS, blockedRemovalMessage, loadMemberBlockers, toMemberDto,
+	toPartyDto, unlinkMemberDevices, type PartyMemberRow, type PartyRow,
+} from "../lib/parties.ts";
 import {
 	isLatitude, isLongitude, isValidIsoDate, isValidTime, isValidUuid, optionalText, requiredText,
 } from "../lib/validation.ts";
@@ -99,11 +104,33 @@ function assertCoherentDetails(details: PartyDetails): void {
 	}
 }
 
-async function listMembers(db: D1Database, partyId: string): Promise<Pick<PartyMemberRow, "id" | "name">[]> {
+async function listMembers(db: D1Database, partyId: string): Promise<(Pick<PartyMemberRow, "id" | "name"> & { on_app: number })[]> {
 	const { results } = await db.prepare(
-		"SELECT id, name FROM party_members WHERE party_id = ? ORDER BY created_at ASC, rowid ASC LIMIT ?",
-	).bind(partyId, MAX_PARTY_MEMBERS).all<Pick<PartyMemberRow, "id" | "name">>();
+		`SELECT m.id, m.name, ${onAppSql("m")} AS on_app FROM party_members m
+		WHERE m.party_id = ? ORDER BY m.created_at ASC, m.rowid ASC LIMIT ?`,
+	).bind(partyId, MAX_PARTY_MEMBERS).all<Pick<PartyMemberRow, "id" | "name"> & { on_app: number }>();
 	return results;
+}
+
+/**
+ * The device-less row (organiser-added, or unlinked) whose name matches, ignoring case. Joining by name
+ * must not create a second "Jo Bloggs" next to it.
+ */
+async function findDevicelessNamesake(
+	db: D1Database, partyId: string, name: string, exceptId?: string,
+): Promise<{ name: string; claimable: number } | undefined> {
+	const row = await db.prepare(`
+		SELECT m.name, m.claimable FROM party_members m
+		WHERE m.party_id = ? AND m.name = ? COLLATE NOCASE AND m.id IS NOT ? AND NOT ${onAppSql("m")}
+		LIMIT 1
+	`).bind(partyId, name, exceptId ?? null).first<{ name: string; claimable: number }>();
+	return row ?? undefined;
+}
+
+function namesakeMessage(namesake: { name: string; claimable: number }): string {
+	return namesake.claimable === 1
+		? `${namesake.name} is already on the guest list — tap “I’m ${namesake.name}” above (or use a different name).`
+		: `${namesake.name} is already on the guest list — ask the organiser to link this device to that name (or use a different name).`;
 }
 
 partyRoutes.post("/", async (c) => {
@@ -158,7 +185,8 @@ partyRoutes.get("/:partyId", async (c) => {
 	noStore(c);
 	return c.json({
 		party: toPartyDto(party),
-		members: members.map(toMemberDto),
+		// onApp: false for organiser-added (or unlinked) names nobody has picked up on a device yet.
+		members: members.map((member) => ({ ...toMemberDto(member), onApp: member.on_app === 1 })),
 		me: me ? toMemberDto(me) : null,
 		isAdmin: admin,
 	});
@@ -208,20 +236,99 @@ partyRoutes.post("/:partyId/members", async (c) => {
 	rejectUnknownKeys(body, ["name"]);
 	const name = requiredText(body.name, "Your name", { max: 60 });
 
+	const existing = await getMember(c, party.id);
+	const namesake = await findDevicelessNamesake(db, party.id, name, existing?.id);
+	if (namesake) throw apiError(409, namesakeMessage(namesake));
+
+	if (existing) {
+		// Rename (works for any of the member's devices).
+		const renamed = await db.prepare("UPDATE party_members SET name = ? WHERE id = ? AND party_id = ? RETURNING id, name")
+			.bind(name, existing.id, party.id).first<Pick<PartyMemberRow, "id" | "name">>();
+		if (!renamed) throw apiError(404, "You are no longer part of this party.");
+		noStore(c);
+		return c.json({ member: toMemberDto(renamed) }, 200);
+	}
+
 	const newId = crypto.randomUUID();
-	// Insert (respecting the member cap) or rename this browser's existing membership, atomically.
+	// Insert (respecting the member cap and device-less namesakes) or, if this browser joined
+	// concurrently, rename that membership, atomically.
 	const member = await db.prepare(`
-		INSERT INTO party_members (id, party_id, browser_id, name, created_at)
-		SELECT ?, ?, ?, ?, ?
-		WHERE (SELECT COUNT(*) FROM party_members WHERE party_id = ?) < ?
-			OR EXISTS (SELECT 1 FROM party_members WHERE party_id = ? AND browser_id = ?)
+		INSERT INTO party_members (id, party_id, browser_id, name, created_at, claimable)
+		SELECT ?, ?, ?, ?, ?, 0
+		WHERE ((SELECT COUNT(*) FROM party_members WHERE party_id = ?) < ?
+				OR EXISTS (SELECT 1 FROM party_members WHERE party_id = ? AND browser_id = ?))
+			AND NOT EXISTS (SELECT 1 FROM member_devices WHERE party_id = ? AND browser_id = ?)
+			AND NOT EXISTS (SELECT 1 FROM party_members m WHERE m.party_id = ? AND m.name = ? COLLATE NOCASE AND NOT ${onAppSql("m")})
 		ON CONFLICT (party_id, browser_id) DO UPDATE SET name = excluded.name
 		RETURNING id, name
-	`).bind(newId, party.id, browserId, name, Date.now(), party.id, MAX_PARTY_MEMBERS, party.id, browserId)
-		.first<Pick<PartyMemberRow, "id" | "name">>();
-	if (!member) throw apiError(409, `This party is full (${MAX_PARTY_MEMBERS} people).`);
+	`).bind(
+		newId, party.id, browserId, name, Date.now(), party.id, MAX_PARTY_MEMBERS, party.id, browserId,
+		party.id, browserId, party.id, name,
+	).first<Pick<PartyMemberRow, "id" | "name">>();
+	if (!member) {
+		const raced = await findDevicelessNamesake(db, party.id, name);
+		if (raced) throw apiError(409, namesakeMessage(raced));
+		if (await getMember(c, party.id)) throw apiError(409, "You have already joined this party on this device.");
+		throw apiError(409, `This party is full (${MAX_PARTY_MEMBERS} people).`);
+	}
 	noStore(c);
 	return c.json({ member: toMemberDto(member) }, member.id === newId ? 201 : 200);
+});
+
+/**
+ * Organiser only: link the calling browser to an existing member as an extra device, e.g. the
+ * organiser opening their organiser link on a phone (`#admin=<token>&member=<id>`), so they are the
+ * same person on both devices instead of a duplicate member. A device-less row is linked as its first
+ * device (and is no longer claimable).
+ */
+partyRoutes.post("/:partyId/members/:memberId/devices", async (c) => {
+	const db = requireDb(c);
+	const browserId = requireBrowserId(c);
+	const party = await requireAdmin(c, c.req.param("partyId"));
+	const memberId = c.req.param("memberId");
+	if (!isValidUuid(memberId)) throw apiError(400, "The member id is invalid.");
+	const target = await db.prepare("SELECT id, name, browser_id FROM party_members WHERE id = ? AND party_id = ?")
+		.bind(memberId, party.id).first<Pick<PartyMemberRow, "id" | "name" | "browser_id">>();
+	if (!target) throw apiError(404, "That person is not part of this party.");
+
+	const current = await getMember(c, party.id);
+	if (current) {
+		if (current.id === target.id) {
+			noStore(c);
+			return c.json({ member: toMemberDto(current) });
+		}
+		throw apiError(409, `This device is already in the party as ${current.name}. Leave first to link it to someone else.`);
+	}
+
+	const browserFree = `NOT EXISTS (SELECT 1 FROM party_members WHERE party_id = ? AND browser_id = ?)
+		AND NOT EXISTS (SELECT 1 FROM member_devices WHERE party_id = ? AND browser_id = ?)`;
+	let linked: boolean;
+	try {
+		if (target.browser_id === null) {
+			const result = await db.prepare(`
+				UPDATE party_members SET browser_id = ?, claimable = 0
+				WHERE id = ? AND party_id = ? AND browser_id IS NULL AND ${browserFree}
+			`).bind(browserId, target.id, party.id, party.id, browserId, party.id, browserId).run();
+			linked = result.meta.changes > 0;
+		} else {
+			const result = await db.prepare(`
+				INSERT INTO member_devices (member_id, party_id, browser_id, created_at)
+				SELECT ?, ?, ?, ?
+				WHERE (SELECT COUNT(*) FROM member_devices WHERE member_id = ?) < ? AND ${browserFree}
+			`).bind(target.id, party.id, browserId, Date.now(), target.id, MAX_DEVICES_PER_MEMBER, party.id, browserId, party.id, browserId).run();
+			if (result.meta.changes === 0) {
+				const devices = await db.prepare("SELECT COUNT(*) AS n FROM member_devices WHERE member_id = ?").bind(target.id).first<number>("n");
+				if ((devices ?? 0) >= MAX_DEVICES_PER_MEMBER) throw apiError(409, `${target.name} already has ${MAX_DEVICES_PER_MEMBER} devices linked.`);
+			}
+			linked = result.meta.changes > 0;
+		}
+	} catch (error) {
+		if (error instanceof Error && /UNIQUE constraint failed/i.test(error.message)) linked = false;
+		else throw error;
+	}
+	if (!linked) throw apiError(409, "Could not link this device (it may have just joined the party). Reload and try again.");
+	noStore(c);
+	return c.json({ member: toMemberDto(target) }, 201);
 });
 
 partyRoutes.delete("/:partyId/members/:memberId", async (c) => {
@@ -234,20 +341,35 @@ partyRoutes.delete("/:partyId/members/:memberId", async (c) => {
 	if (!target) throw apiError(404, "That person is not part of this party.");
 
 	const [admin, caller] = await Promise.all([isAdmin(c, party), getMember(c, party.id)]);
-	if (!admin && caller?.id !== target.id) throw apiError(403, "Only the organiser can remove other people.");
+	const self = caller?.id === target.id;
+	if (!admin && !self) throw apiError(403, "Only the organiser can remove other people.");
+	const wording = { name: target.name, self, byOrganiser: admin };
+
 	if (!admin && target.added_by_organiser === 1) {
 		// Guests & RSVP (0006): leaving a row the organiser added (and this device claimed) only unlinks
-		// this device, so the organiser's entry survives a mistaken or malicious claim.
-		await db.prepare("UPDATE party_members SET browser_id = NULL WHERE id = ? AND party_id = ?").bind(target.id, party.id).run();
+		// the member's devices, so the organiser's entry survives a mistaken or malicious claim. The row
+		// stays closed (claimable = 0, 0012): nobody else can pick it up and inherit this person's RSVP,
+		// notes, budget or Secret Santa match unless the organiser re-opens it. Blocked while the
+		// member is in a drawn Secret Santa.
+		if (!(await unlinkMemberDevices(db, party.id, target.id, { reopen: false }))) {
+			const blockers = await loadMemberBlockers(db, party.id, target.id);
+			throw apiError(409, blockedRemovalMessage({ expenses: false, payments: false, santa: blockers.santa }, wording)
+				?? "Could not leave the party. Please try again.");
+		}
 		return c.json({ ok: true });
 	}
 
+	// Name the specific blockers up front; the FK failure below stays as a race-safe fallback.
+	const blocked = blockedRemovalMessage(await loadMemberBlockers(db, party.id, target.id), wording);
+	if (blocked) throw apiError(409, blocked);
 	try {
 		await db.prepare("DELETE FROM party_members WHERE id = ? AND party_id = ?").bind(target.id, party.id).run();
 	} catch (error) {
 		// Feature tables (budget expenses/payments, Secret Santa draws) use NO ACTION foreign keys that block removal.
 		if (error instanceof Error && /FOREIGN KEY constraint failed/i.test(error.message)) {
-			throw apiError(409, `${target.name} can’t be removed yet: they’re still part of budget expenses or payments, or a drawn Secret Santa. Take them out of those expenses and payments (or reset the draw) first.`);
+			throw apiError(409, self
+				? "You can’t leave yet: you’re still part of budget expenses or payments, or a drawn Secret Santa. Ask the organiser to sort those out first."
+				: `${target.name} can’t be removed yet: they’re still part of budget expenses or payments, or a drawn Secret Santa. Take them out of those expenses and payments (or reset the draw) first.`);
 		}
 		throw error;
 	}

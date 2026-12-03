@@ -273,15 +273,33 @@ function GuestGroups({ data, reload }: { data: GuestListResponse; reload: () => 
 		setStatus(`Saved ${update.name ?? guest.name}.`);
 	};
 
+	const reopenWarning = (guest: Guest) =>
+		`Whoever claims ${guest.name} next will see their RSVP, Secret Santa match and budget as theirs. Notes ${guest.name} wrote themselves will be cleared.`;
+
+	/** Detaches every device. The organiser then chooses whether the name can be picked again. */
 	const unlink = async (guest: Guest) => {
-		if (!window.confirm(`Unlink ${guest.name}’s device? Their RSVP stays, and the name can be picked again from the invite link.`)) return;
+		if (!window.confirm(`Unlink ${guest.name}’s device? Their RSVP and the rest of their entry stay.`)) return;
+		const reopen = window.confirm(`Let someone else pick “${guest.name}” from the invite link?\n\n${reopenWarning(guest)}\n\nCancel keeps the name closed (you can re-open it later).`);
 		try {
-			await api(`${guestsPath(partyId)}/${guest.id}/unlink`, { method: "POST" });
+			await api(`${guestsPath(partyId)}/${guest.id}/unlink`, { method: "POST", json: { reopen } });
 			await Promise.all([reload(), refresh()]);
 			setEditingId("");
-			setStatus(`${guest.name}’s device was unlinked.`);
+			setStatus(reopen ? `${guest.name}’s device was unlinked and the name can be picked again.` : `${guest.name}’s device was unlinked.`);
 		} catch (caught) {
 			setStatus(errorMessage(caught, "Could not unlink that device."));
+		}
+	};
+
+	/** Re-opens a closed, device-less name (someone left it) so it appears in “I’m <name>” again. */
+	const reopen = async (guest: Guest) => {
+		if (!window.confirm(`Let someone pick “${guest.name}” from the invite link again?\n\n${reopenWarning(guest)}`)) return;
+		try {
+			await api(`${guestsPath(partyId)}/${guest.id}/unlink`, { method: "POST", json: { reopen: true } });
+			await Promise.all([reload(), refresh()]);
+			setEditingId("");
+			setStatus(`${guest.name} can be picked from the invite link again.`);
+		} catch (caught) {
+			setStatus(errorMessage(caught, "Could not re-open that name."));
 		}
 	};
 
@@ -322,8 +340,14 @@ function GuestGroups({ data, reload }: { data: GuestListResponse; reload: () => 
 														onSubmit={(update) => save(guest, update)} onCancel={() => setEditingId("")} />
 													{guest.onApp && !guest.isMe && (
 														<div className="guests-unlink">
-															<p className="field-hint">Wrong person picked this name? Unlinking their device keeps the RSVP and makes the name claimable again.</p>
+															<p className="field-hint">Wrong person picked this name? Unlinking their device keeps the RSVP; you then choose whether the name can be picked again.</p>
 															<button type="button" className="btn btn-danger btn-sm" onClick={() => void unlink(guest)}>Unlink device</button>
+														</div>
+													)}
+													{!guest.onApp && guest.claimable === false && (
+														<div className="guests-unlink">
+															<p className="field-hint">Nobody can pick this name from the invite link (someone used it before, then left).</p>
+															<button type="button" className="btn btn-secondary btn-sm" onClick={() => void reopen(guest)}>Let it be picked again</button>
 														</div>
 													)}
 												</div>

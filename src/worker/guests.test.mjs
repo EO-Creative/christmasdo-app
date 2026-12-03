@@ -323,7 +323,15 @@ test("the organiser can unlink a device; leaving an organiser-added row unlinks 
 	const unlinked = await call(DB, "POST", `${base}/${nan.id}/unlink`, { adminToken });
 	assert.equal(unlinked.status, 200);
 	assert.equal(unlinked.data.guest.onApp, false);
+	assert.equal(unlinked.data.guest.claimable, false, "a plain unlink keeps the name closed");
 	assert.equal((await call(DB, "GET", base, { browserId: strangerBrowser })).status, 403, "the device is no longer a member");
+	assert.deepEqual((await call(DB, "GET", `${base}/unclaimed`)).data.guests, []);
+	assert.equal((await call(DB, "POST", `${base}/${nan.id}/claim`, { browserId: otherBrowser })).status, 409);
+	assert.equal((await call(DB, "POST", `${base}/${nan.id}/unlink`, { adminToken, body: { reopen: "yes" } })).status, 400);
+	assert.equal((await call(DB, "POST", `${base}/${nan.id}/unlink`, { adminToken, body: { other: true } })).status, 400);
+	const reopened = await call(DB, "POST", `${base}/${nan.id}/unlink`, { adminToken, body: { reopen: true } });
+	assert.equal(reopened.status, 200, reopened.text);
+	assert.equal(reopened.data.guest.claimable, true);
 	assert.deepEqual((await call(DB, "GET", `${base}/unclaimed`)).data.guests.map((guest) => guest.name), ["Nan"]);
 
 	// Claim again, then "Leave": the organiser's row (and RSVP) survive; only the device is detached.

@@ -5,9 +5,11 @@
  *   PUT  /me                  member: update own RSVP, plus-ones, dietary tags and notes
  *   POST /                    organiser: add a guest by name (no browser; claimable later)
  *   PUT  /:memberId           organiser: edit any guest's name / RSVP details
- *   GET  /unclaimed           public: [{ id, name }] of organiser-added guests nobody has claimed yet
- *   POST /:memberId/claim     a browser that has not joined binds itself to an unclaimed guest row
- *   POST /:memberId/unlink    organiser: detach the device from a guest row (the row and RSVP stay)
+ *   GET  /unclaimed           public: [{ id, name }] of device-less rows still claimable (never claimed,
+ *                             or re-opened by the organiser)
+ *   POST /:memberId/claim     a browser that has not joined binds itself to a claimable guest row
+ *   POST /:memberId/unlink    organiser: detach every device from a guest row (the row and RSVP stay);
+ *                             { reopen: true } also makes the name claimable and clears their own notes
  *   GET  /export.csv          organiser: CSV of name, RSVP, plus-ones, dietary needs and notes
  *
  * Privacy: dietary and accessibility notes are returned only to the organiser and to the guest
@@ -17,8 +19,11 @@
 import { Hono, type Context } from "hono";
 import type { AppEnv } from "../types.ts";
 import { apiError, noStore, readJsonObject, rejectUnknownKeys, requireDb } from "../lib/http.ts";
+import { hasDeviceSql, isOnApp, onAppSql } from "../lib/members.ts";
 import { getMember, isAdmin, requireAdmin, requireBrowserId, requireMember, requireParty } from "../lib/party-auth.ts";
-import { MAX_PARTY_MEMBERS, toMemberDto, type PartyMemberRow, type PartyRow } from "../lib/parties.ts";
+import {
+	MAX_PARTY_MEMBERS, toMemberDto, unlinkMemberDevices, type PartyMemberRow, type PartyRow,
+} from "../lib/parties.ts";
 import { isValidUuid, optionalText, requiredText } from "../lib/validation.ts";
 import {
 	DIETARY_TAGS, MAX_GUEST_NOTE_LENGTH, MAX_PLUS_ONES, dietaryLabels, isDietaryTag, isRsvpStatus, parseDietary,
@@ -38,6 +43,10 @@ export interface GuestRow extends PartyMemberRow {
 	added_by_organiser: 0 | 1;
 	dietary_notes_by_organiser: 0 | 1;
 	accessibility_notes_by_organiser: 0 | 1;
+	/** 0012: 1 while a device-less row may be picked from the invite link. */
+	claimable: 0 | 1;
+	/** 1 when an extra device is linked (member_devices). */
+	has_device: 0 | 1;
 }
 
 export type GuestNoteKind = "dietary" | "accessibility";
@@ -59,6 +68,8 @@ export interface GuestDto {
 	accessibilityNotes?: string | null;
 	/** The guest's own view only: which notes the organiser recorded (hidden from the guest). */
 	organiserNoted?: GuestNoteKind[];
+	/** Organiser only: a device-less name anyone can pick from the invite link ("I'm <name>"). */
+	claimable?: boolean;
 }
 
 export interface GuestListResponse {
@@ -69,7 +80,8 @@ export interface GuestListResponse {
 }
 
 const GUEST_COLUMNS = `id, party_id, browser_id, name, created_at, rsvp, dietary, dietary_notes, accessibility_notes,
-	plus_ones, rsvp_updated_at, added_by_organiser, dietary_notes_by_organiser, accessibility_notes_by_organiser`;
+	plus_ones, rsvp_updated_at, added_by_organiser, dietary_notes_by_organiser, accessibility_notes_by_organiser, claimable,
+	${hasDeviceSql()} AS has_device`;
 
 function toGuestDto(row: GuestRow, viewer: { memberId?: string; admin: boolean }): GuestDto {
 	const isMe = row.id === viewer.memberId;
@@ -80,13 +92,14 @@ function toGuestDto(row: GuestRow, viewer: { memberId?: string; admin: boolean }
 		plusOnes: row.plus_ones,
 		dietary: parseDietary(row.dietary),
 		rsvpUpdatedAt: row.rsvp_updated_at,
-		onApp: row.browser_id !== null,
+		onApp: isOnApp(row),
 		isMe,
 		addedByOrganiser: row.added_by_organiser === 1,
 	};
 	if (viewer.admin) {
 		dto.dietaryNotes = row.dietary_notes;
 		dto.accessibilityNotes = row.accessibility_notes;
+		dto.claimable = !dto.onApp && row.claimable === 1;
 	} else if (isMe) {
 		// Anyone with the link can claim an organiser-added row, so notes the organiser wrote stay
 		// organiser-only; the guest just learns that something was noted.
@@ -210,6 +223,13 @@ async function updateGuest(
 	return row ?? undefined;
 }
 
+/** The stored spelling of a member name that matches `name` ignoring case (other than `exceptId`). */
+async function findNamesake(db: D1Database, partyId: string, name: string, exceptId?: string): Promise<string | undefined> {
+	const stored = await db.prepare("SELECT name FROM party_members WHERE party_id = ? AND name = ? COLLATE NOCASE AND id IS NOT ? LIMIT 1")
+		.bind(partyId, name, exceptId ?? null).first<string>("name");
+	return stored ?? undefined;
+}
+
 async function memberExists(db: D1Database, partyId: string, memberId: string): Promise<boolean> {
 	return Boolean(await db.prepare("SELECT 1 FROM party_members WHERE id = ? AND party_id = ?").bind(memberId, partyId).first());
 }
@@ -232,7 +252,10 @@ guestRoutes.get("/", async (c) => {
 guestRoutes.get("/unclaimed", async (c) => {
 	const party = await requireParty(c, c.req.param("partyId")!);
 	const { results } = await requireDb(c).prepare(
-		"SELECT id, name FROM party_members WHERE party_id = ? AND browser_id IS NULL ORDER BY name COLLATE NOCASE ASC, id ASC LIMIT ?",
+		// Only rows nobody has ever claimed (or the organiser re-opened): a row someone left stays closed,
+		// so the next visitor can't pick up their RSVP, notes, budget or Secret Santa match.
+		`SELECT m.id, m.name FROM party_members m WHERE m.party_id = ? AND m.claimable = 1 AND NOT ${onAppSql("m")}
+		ORDER BY m.name COLLATE NOCASE ASC, m.id ASC LIMIT ?`,
 	).bind(party.id, MAX_PARTY_MEMBERS).all<Pick<PartyMemberRow, "id" | "name">>();
 	noStore(c);
 	return c.json({ guests: results.map(toMemberDto) });
@@ -255,7 +278,7 @@ guestRoutes.get("/export.csv", async (c) => {
 			parseDietary(row.dietary).map((tag) => dietaryLabels[tag]).join("; "),
 			row.dietary_notes,
 			row.accessibility_notes,
-			row.browser_id === null ? "No" : "Yes",
+			isOnApp(row) ? "Yes" : "No",
 		]),
 	]);
 	noStore(c);
@@ -303,9 +326,8 @@ guestRoutes.post("/", async (c) => {
 		party.id, MAX_PARTY_MEMBERS, party.id, columns.name,
 	).first<GuestRow>();
 	if (!row) {
-		const duplicate = await db.prepare("SELECT 1 FROM party_members WHERE party_id = ? AND name = ? COLLATE NOCASE")
-			.bind(party.id, columns.name).first();
-		if (duplicate) throw apiError(409, `${columns.name} is already on the guest list.`);
+		const duplicate = await findNamesake(db, party.id, columns.name);
+		if (duplicate) throw apiError(409, `${duplicate} is already on the guest list.`);
 		throw apiError(409, `This party is full (${MAX_PARTY_MEMBERS} people).`);
 	}
 	noStore(c);
@@ -321,7 +343,8 @@ guestRoutes.put("/:memberId", async (c) => {
 	const row = await updateGuest(db, party.id, memberId, columns, "organiser");
 	if (!row) {
 		if (!(await memberExists(db, party.id, memberId))) throw apiError(404, "That person is not part of this party.");
-		throw apiError(409, `${columns.name ?? "That name"} is already on the guest list.`);
+		const stored = columns.name === undefined ? undefined : await findNamesake(db, party.id, columns.name, memberId);
+		throw apiError(409, `${stored ?? columns.name ?? "That name"} is already on the guest list.`);
 	}
 	const caller = await getMember(c, party.id);
 	noStore(c);
@@ -337,13 +360,16 @@ guestRoutes.post("/:memberId/claim", async (c) => {
 
 	let claimed: Pick<PartyMemberRow, "id" | "name"> | null;
 	try {
-		// Atomic: only an unclaimed row, and only if this browser still has no membership.
+		// Atomic: only a claimable row with no device, and only if this browser still has no membership.
+		// Claiming closes the row for good (claimable = 0); only the organiser can re-open it.
 		claimed = await db.prepare(`
-			UPDATE party_members SET browser_id = ?
-			WHERE id = ? AND party_id = ? AND browser_id IS NULL
+			UPDATE party_members SET browser_id = ?, claimable = 0
+			WHERE id = ? AND party_id = ? AND browser_id IS NULL AND claimable = 1
+				AND NOT EXISTS (SELECT 1 FROM member_devices WHERE member_id = party_members.id)
 				AND NOT EXISTS (SELECT 1 FROM party_members WHERE party_id = ? AND browser_id = ?)
+				AND NOT EXISTS (SELECT 1 FROM member_devices WHERE party_id = ? AND browser_id = ?)
 			RETURNING id, name
-		`).bind(browserId, memberId, party.id, party.id, browserId).first<Pick<PartyMemberRow, "id" | "name">>();
+		`).bind(browserId, memberId, party.id, party.id, browserId, party.id, browserId).first<Pick<PartyMemberRow, "id" | "name">>();
 	} catch (error) {
 		// UNIQUE (party_id, browser_id): this browser joined concurrently. Anything else is a real failure.
 		if (error instanceof Error && /UNIQUE constraint failed/i.test(error.message)) {
@@ -362,10 +388,26 @@ guestRoutes.post("/:memberId/claim", async (c) => {
 guestRoutes.post("/:memberId/unlink", async (c) => {
 	const party = await requireAdmin(c, c.req.param("partyId")!);
 	const memberId = requireMemberId(c);
-	const row = await requireDb(c).prepare(
-		`UPDATE party_members SET browser_id = NULL WHERE id = ? AND party_id = ? RETURNING ${GUEST_COLUMNS}`,
-	).bind(memberId, party.id).first<GuestRow>();
+	const raw = await c.req.text();
+	let reopen = false;
+	if (raw.trim()) {
+		const body = await readJsonObject(c, { maxBytes: 1024, invalidMessage: "Unlink options must be sent as JSON." });
+		rejectUnknownKeys(body, ["reopen"]);
+		if (body.reopen !== undefined && typeof body.reopen !== "boolean") throw apiError(400, "reopen must be true or false.");
+		reopen = body.reopen === true;
+	}
+	const db = requireDb(c);
+	const target = await db.prepare("SELECT name FROM party_members WHERE id = ? AND party_id = ?")
+		.bind(memberId, party.id).first<{ name: string }>();
+	if (!target) throw apiError(404, "That person is not part of this party.");
+	// Detaches every device; `reopen` lets someone else pick the name and clears the member's own notes.
+	if (!(await unlinkMemberDevices(db, party.id, memberId, { reopen }))) {
+		throw apiError(409, `${target.name} is in the drawn Secret Santa, so their device can’t be unlinked. Reset the draw first.`);
+	}
+	const row = await db.prepare(`SELECT ${GUEST_COLUMNS} FROM party_members WHERE id = ? AND party_id = ?`)
+		.bind(memberId, party.id).first<GuestRow>();
 	if (!row) throw apiError(404, "That person is not part of this party.");
+	const caller = await getMember(c, party.id);
 	noStore(c);
-	return c.json({ guest: toGuestDto(row, { admin: true }) });
+	return c.json({ guest: toGuestDto(row, { memberId: caller?.id, admin: true }) });
 });
