@@ -6,7 +6,7 @@ import { Link } from "../components/Link";
 import type { GeocodingResult, LocationSearchResponse } from "../lib/location";
 import { getBrowserId } from "../lib/storage";
 import { AnchorBanner, AnchorPill, BackToTownButton, NearbyButton, PlanAnchorPicker } from "./NearbySearch";
-import { anchorContext, formatDistance, typesAround, type AnchorOption } from "./nearby-utils";
+import { anchorContext, formatDistance, shouldSearchMapArea, typesAround, type AnchorOption } from "./nearby-utils";
 import { ResultsMap } from "./ResultsMap";
 import { distanceMeters, getVenueCoordinates, type VenueType as MapVenueType } from "./map-utils";
 import { getCapacityStatus } from "./venue-utils";
@@ -74,6 +74,7 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 	const [appliedDefaultGroupSize, setAppliedDefaultGroupSize] = useState(defaultGroupSize);
 	const [searchedGroupSize, setSearchedGroupSize] = useState(10);
 	const [searchedLocation, setSearchedLocation] = useState("");
+	const [searchedHasTown, setSearchedHasTown] = useState(false);
 	const [searchedCoordinates, setSearchedCoordinates] = useState<{ lat: number; lon: number }>();
 	const [searchedRadiusKm, setSearchedRadiusKm] = useState(5);
 	const [searchedTypes, setSearchedTypes] = useState<VenueType[]>([]);
@@ -87,7 +88,8 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 	const [typesEdited, setTypesEdited] = useState(false);
 	const promptRef = useRef(prompt);
 	const [mapCenter, setMapCenter] = useState<{ lat: number; lon: number }>();
-	const lastMapCenter = useRef("");
+	// The visible map centre the current results were searched from (exact, not snapped).
+	const lastMapCenter = useRef<{ lat: number; lon: number }>(undefined);
 	const [mapLoading, setMapLoading] = useState(false);
 	const [mapError, setMapError] = useState("");
 	const [mapRetry, setMapRetry] = useState(0);
@@ -145,8 +147,8 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 			radiusKm: townSearch?.radiusKm ?? 5,
 		} : undefined);
 		const searchCentre = shownAnchor ?? snapshot.location;
-		const initialMapCenter = mapSearchCenter(searchCentre, snapshot.radiusKm);
-		lastMapCenter.current = `${initialMapCenter.lat},${initialMapCenter.lon}`;
+		lastMapCenter.current = { lat: searchCentre.lat, lon: searchCentre.lon };
+		setSearchedHasTown(!shownAnchor || snapshot.location.label !== shownAnchor.name);
 		setLocation(snapshot.location.label);
 		setSelectedLocation({
 			id: snapshot.location.label,
@@ -340,8 +342,9 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 			setResults(groupedResults);
 			setSharedResults(groupedResults);
 			setMapCenter(undefined);
-			const initialMapCenter = mapSearchCenter(centre, searchRadiusKm);
-			lastMapCenter.current = `${initialMapCenter.lat},${initialMapCenter.lon}`;
+			lastMapCenter.current = { lat: centre.lat, lon: centre.lon };
+			// False when the anchor stood in as the location (no town was chosen).
+			setSearchedHasTown(!searchAnchor || Boolean(selectedLocation));
 			if (!searchAnchor || selectedLocation) {
 				setLocation(place.label);
 				setSelectedLocation(place);
@@ -401,7 +404,7 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 		// searched town, or (before any search) the town in the form.
 		const formTown = selectedLocation?.label ?? location.trim();
 		const returnTo: TownReturn | undefined = townReturn ?? (searchedAnchor || anchor ? undefined
-			: hasSearched && searchedLocation ? {
+			: hasSearched && searchedLocation && searchedHasTown ? {
 				label: searchedLocation,
 				types: currentTypes.length ? currentTypes : [...venueTypes],
 				radiusKm: isRadiusKm(searchedRadiusKm) ? searchedRadiusKm : 5,
@@ -502,11 +505,11 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 	const shortlistDistance = distanceFrom && distanceTo ? distanceMeters(distanceFrom, distanceTo) : undefined;
 
 	const handleViewportChange = (center: { lat: number; lon: number }) => {
-		// Search from the centre of a small grid cell so nearby map moves can share cached results.
+		// Only search again once the view has moved a real share of the radius (small nudges keep the
+		// results and any anchor), then search from a grid cell centre so nearby searches share the cache.
+		if (!shouldSearchMapArea(lastMapCenter.current, center, searchedRadiusKm)) return;
+		lastMapCenter.current = center;
 		const rounded = mapSearchCenter(center, searchedRadiusKm);
-		const key = `${rounded.lat},${rounded.lon}`;
-		if (lastMapCenter.current === key) return;
-		lastMapCenter.current = key;
 		// "Search this area" replaces the anchor: results are now around the map centre.
 		setAnchor(undefined);
 		setSearchedAnchor(undefined);

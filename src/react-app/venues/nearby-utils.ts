@@ -2,7 +2,7 @@
 import type { ItineraryItem } from "../../shared/itinerary.ts";
 import type { VenueType } from "../../shared/search-intent.ts";
 import { ANCHOR_LIMITS, cleanAnchorText, formatRadius, type SearchAnchor } from "../../shared/venue-search.ts";
-import { getVenueCoordinates, type MapVenue } from "./map-utils.ts";
+import { distanceMeters, getVenueCoordinates, type MapCoordinates, type MapVenue } from "./map-utils.ts";
 
 const allVenueTypes: VenueType[] = ["activities", "food", "drinks"];
 
@@ -56,6 +56,19 @@ export function typesAround(ownType: VenueType | undefined, fallback: VenueType[
 export function formatDistance(meters: number): string {
 	const rounded = Math.round(meters / 10) * 10;
 	return rounded < 1000 ? `${Math.max(10, rounded)} m` : `${(meters / 1000).toFixed(1)} km`;
+}
+
+/** How far (as a share of the radius) the map centre must move before "search this area" runs again. */
+export const MAP_RESEARCH_FRACTION = 0.25;
+
+/**
+ * Whether the visible map centre has moved far enough from the last searched centre to search again
+ * (and drop any anchor). Independent of the grid the search centre is snapped to.
+ */
+export function shouldSearchMapArea(previous: MapCoordinates | undefined, next: MapCoordinates, radiusKm: number): boolean {
+	if (!previous) return true;
+	const moved = distanceMeters(previous, next);
+	return moved === undefined || moved > radiusKm * 1000 * MAP_RESEARCH_FRACTION;
 }
 
 /** "Within 1 km of The Crown". */

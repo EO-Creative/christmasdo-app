@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { anchorContext, anchorFromVenue, formatDistance, itineraryAnchorOptions, typesAround } from "./nearby-utils.ts";
+import { anchorContext, anchorFromVenue, formatDistance, itineraryAnchorOptions, shouldSearchMapArea, typesAround } from "./nearby-utils.ts";
 
 test("anchorFromVenue uses the venue's name, id and coordinates", () => {
 	assert.deepEqual(anchorFromVenue({ id: "pub-1", lat: 53.96, lon: -1.08, tags: { name: " The Crown " } }),
@@ -17,6 +17,20 @@ test("anchors from provider names with control characters still pass server vali
 		{ name: "The Crown", venueId: "pub-1", lat: 1, lon: 2 });
 	assert.deepEqual(anchorFromVenue({ id: "bad\nid", lat: 1, lon: 2, tags: { name: "Pub" } }), { name: "Pub", lat: 1, lon: 2 });
 	assert.equal(anchorFromVenue({ id: "x", lat: 1, lon: 2, tags: { name: "\n\t" } }), undefined);
+});
+
+test("the map searches again only after moving a quarter of the radius", () => {
+	const centre = { lat: 53.96, lon: -1.08 };
+	const north = (meters) => ({ lat: centre.lat + meters / 111195, lon: centre.lon });
+	assert.equal(shouldSearchMapArea(undefined, centre, 1), true);
+	assert.equal(shouldSearchMapArea(centre, north(60), 0.5), false); // a ~55 m nudge keeps the anchor
+	assert.equal(shouldSearchMapArea(centre, north(120), 0.5), false);
+	assert.equal(shouldSearchMapArea(centre, north(130), 0.5), true);
+	assert.equal(shouldSearchMapArea(centre, north(240), 1), false);
+	assert.equal(shouldSearchMapArea(centre, north(260), 1), true);
+	assert.equal(shouldSearchMapArea(centre, north(1200), 5), false);
+	assert.equal(shouldSearchMapArea(centre, north(1300), 5), true);
+	assert.equal(shouldSearchMapArea(centre, { lat: Number.NaN, lon: 0 }, 1), true);
 });
 
 test("typesAround selects every type but the anchor's own", () => {
