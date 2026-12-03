@@ -9,6 +9,7 @@ import {
 } from "../lib/geoapify.ts";
 import { isRecord } from "../lib/validation.ts";
 import { isRadiusKm, radiusOptionsSentence } from "../../shared/venue-search.ts";
+import { withVenueProfiles } from "../lib/venues.ts";
 
 export const venueRoutes = new Hono<AppEnv>();
 
@@ -132,7 +133,9 @@ venueRoutes.get("/", async (c) => {
 		}
 		return results;
 		});
-		return c.json({ results });
+		// Business profiles merge after the cache, so edits and listing changes show immediately.
+		const withProfiles = await withVenueProfiles(c.env.DB, results, { latitude, longitude, radiusKm, groupSize, types: types as VenueType[], intent });
+		return c.json({ results: withProfiles });
 	} catch (error) {
 		if (error instanceof Error && error.message === "Venue search returned an invalid response.") {
 			return c.json({ error: error.message }, 502);

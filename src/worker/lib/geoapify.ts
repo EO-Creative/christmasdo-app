@@ -1,5 +1,6 @@
 /** Geoapify request helpers and place normalisation used by the location and venue routes. */
 import type { SearchIntent, VenueType } from "../../shared/search-intent.ts";
+import { venueSourceKey } from "../../shared/venue-key.ts";
 import type { WorkerBindings } from "../types.ts";
 import { isRecord } from "./validation.ts";
 
@@ -116,6 +117,8 @@ export function venueResult(value: unknown, requestedCategories: string[], latit
 
 	return {
 		id: typeof place.place_id === "string" ? place.place_id : `${lat},${lon}`,
+		/** Stable map identity (src/shared/venue-key.ts); joins venue business profiles. */
+		sourceKey: venueSourceKey(place.place_id, raw),
 		type: "node" as const,
 		lat,
 		lon,

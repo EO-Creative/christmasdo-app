@@ -11,8 +11,11 @@ export type WorkerBindings = {
 	EMAIL?: SendEmail;
 };
 
-/** Per-request values. `session` caches the signed-in user lookup (lib/auth.ts getSessionUser). */
-export type AppVariables = { session?: Promise<SessionUser | null> };
+/**
+ * Per-request values. `session` caches the signed-in user lookup (lib/auth.ts getSessionUser);
+ * `siteAdmin` caches the site-admin role check (lib/site-roles.ts isSiteAdmin).
+ */
+export type AppVariables = { session?: Promise<SessionUser | null>; siteAdmin?: Promise<boolean> };
 
 /** Hono environment shared by every route module: `new Hono<AppEnv>()`. */
 export type AppEnv = { Bindings: WorkerBindings; Variables: AppVariables };

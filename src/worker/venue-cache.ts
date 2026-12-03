@@ -16,6 +16,8 @@ export interface VenueCacheSearch {
 
 export interface CachedVenue {
 	id: string;
+	/** Stable map identity (src/shared/venue-key.ts). Missing in entries cached before it existed. */
+	sourceKey?: string;
 	type: "node";
 	lat: number;
 	lon: number;

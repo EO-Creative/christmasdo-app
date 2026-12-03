@@ -8,7 +8,9 @@ import { HTTPException } from "hono/http-exception";
 import type { AppEnv } from "./types.ts";
 import { PRODUCTION_ORIGIN } from "../shared/origin.ts";
 import { apiError } from "./lib/http.ts";
+import { adminRoutes } from "./routes/admin.ts";
 import { authRoutes } from "./routes/auth.ts";
+import { businessRoutes } from "./routes/business.ts";
 import { guestRoutes } from "./routes/guests.ts";
 import { budgetRoutes } from "./routes/budget.ts";
 import { dateRoutes } from "./routes/dates.ts";
@@ -61,6 +63,8 @@ const routeModules: ReadonlyArray<readonly [string, Hono<AppEnv>]> = [
 	["/api/searches", searchRoutes],
 	["/api/auth", authRoutes], // magic-link sign-in, sessions, account
 	["/api/parties", partyRoutes],
+	["/api/business", businessRoutes], // venue business accounts: claims, new venues, profiles
+	["/api/admin", adminRoutes], // site admins (user_roles): venue review queue, comps, admin roles
 	["/p", invitePreviewRoutes], // link-preview meta for invite pages (assets.run_worker_first)
 	["/api/parties/:partyId/guests", guestRoutes],
 	["/api/parties/:partyId/budget", budgetRoutes],

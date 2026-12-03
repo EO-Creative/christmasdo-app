@@ -33,7 +33,9 @@ import { apiError, noStore, readJsonObject, rejectUnknownKeys, requireDb } from 
 import { MailUnavailableError, sendMail } from "../lib/mailer.ts";
 import { MAX_PARTY_MEMBERS } from "../lib/parties.ts";
 import { findMemberByBrowser, getBrowserId, getMember, hashToken, requireParty } from "../lib/party-auth.ts";
+import { countSiteAdmins, roleAuditStatement } from "../lib/site-roles.ts";
 import { isValidUuid, optionalText } from "../lib/validation.ts";
+import { venueAccountDeletion } from "../lib/venues.ts";
 
 export const authRoutes = new Hono<AppEnv>();
 
@@ -383,9 +385,19 @@ authRoutes.delete("/me", async (c) => {
 			? "You organise a party. Delete it first (Overview → Delete party), then delete your account."
 			: `You organise ${organised} parties. Delete them first (Overview → Delete party), then delete your account.`);
 	}
+	// Venues: refused while a paid listing runs; unpublished venues only this account manages go.
+	const venues = await venueAccountDeletion(db, user.id);
+	if (venues.blocker) throw apiError(409, venues.blocker);
+	// Site roles cascade, but the last site admin can't leave the site without one.
+	const isAdmin = await db.prepare("SELECT 1 AS ok FROM user_roles WHERE user_id = ? AND role = 'site_admin'").bind(user.id).first();
+	if (isAdmin && (await countSiteAdmins(db)) <= 1) {
+		throw apiError(409, "You're the only site admin. Make someone else a site admin first, then delete your account.");
+	}
 	// Memberships stay (user_id becomes NULL, so the person is no longer recognised on other devices);
-	// sessions cascade.
+	// sessions, venue manager rows, venue claims and site roles cascade.
 	await db.batch([
+		...(isAdmin ? [roleAuditStatement(db, "account_deleted", user.id, user.id)] : []),
+		...venues.statements,
 		db.prepare("DELETE FROM magic_links WHERE email = ?").bind(user.email),
 		db.prepare("DELETE FROM users WHERE id = ? AND NOT EXISTS (SELECT 1 FROM parties WHERE organiser_user_id = ?)").bind(user.id, user.id),
 	]);
