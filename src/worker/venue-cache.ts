@@ -1,4 +1,5 @@
 import type { SearchIntent, VenueType } from "../shared/search-intent.ts";
+import { isRadiusKm } from "../shared/venue-search.ts";
 
 export const VENUE_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 export const VENUE_CACHE_MAX_BYTES = 256 * 1024;
@@ -52,7 +53,7 @@ function categorySet(value: unknown): string[] | undefined {
 export async function venueCacheKey(search: VenueCacheSearch): Promise<string | undefined> {
 	if (!search || !Number.isFinite(search.latitude) || search.latitude < -90 || search.latitude > 90 ||
 		!Number.isFinite(search.longitude) || search.longitude < -180 || search.longitude > 180 ||
-		![1, 2, 5, 10, 20].includes(search.radiusKm) || !Number.isSafeInteger(search.groupSize) ||
+		!isRadiusKm(search.radiusKm) || !Number.isSafeInteger(search.groupSize) ||
 		search.groupSize < 1 || search.groupSize > 10000 || !Array.isArray(search.types) ||
 		search.types.length < 1 || search.types.length > venueTypes.length ||
 		search.types.some((type) => !venueTypes.includes(type)) || new Set(search.types).size !== search.types.length ||

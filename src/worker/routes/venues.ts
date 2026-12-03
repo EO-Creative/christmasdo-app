@@ -8,6 +8,7 @@ import {
 	sortVenueCandidates, venueResult, venueTypes, type NormalizedVenue,
 } from "../lib/geoapify.ts";
 import { isRecord } from "../lib/validation.ts";
+import { isRadiusKm, radiusOptionsSentence } from "../../shared/venue-search.ts";
 
 export const venueRoutes = new Hono<AppEnv>();
 
@@ -55,8 +56,8 @@ venueRoutes.get("/", async (c) => {
 		return c.json({ error: "Enter a valid whole-number group size between 1 and 10,000." }, 400);
 	}
 	const radiusKm = Number(radiusParam);
-	if (radiusParam === undefined || ![1, 2, 5, 10, 20].includes(radiusKm)) {
-		return c.json({ error: "Choose a search radius of 1, 2, 5, 10, or 20 km." }, 400);
+	if (radiusParam === undefined || radiusParam.trim() === "" || !isRadiusKm(radiusKm)) {
+		return c.json({ error: `Choose a search radius of ${radiusOptionsSentence}.` }, 400);
 	}
 
 	const apiKey = geoapifyKey(c.env);
@@ -84,7 +85,7 @@ venueRoutes.get("/", async (c) => {
 			const params = new URLSearchParams({
 				apiKey,
 				categories: categories.join(","),
-				filter: `circle:${longitude},${latitude},${radiusKm * 1000}`,
+				filter: `circle:${longitude},${latitude},${Math.round(radiusKm * 1000)}`,
 				bias: `proximity:${longitude},${latitude}`,
 				limit: "100",
 				lang: "en",

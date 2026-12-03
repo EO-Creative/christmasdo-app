@@ -2,6 +2,7 @@
 import { isSearchIntent, type SearchIntent, type VenueType } from "../../shared/search-intent.ts";
 import { venueTypes, type NormalizedVenue } from "./geoapify.ts";
 import { isRecord } from "./validation.ts";
+import { isRadiusKm, parseSearchAnchor, type SearchAnchor } from "../../shared/venue-search.ts";
 
 export type SearchSnapshot = {
 	location: { label: string; lat: number; lon: number };
@@ -10,6 +11,8 @@ export type SearchSnapshot = {
 	types: VenueType[];
 	prompt?: string;
 	intent?: SearchIntent;
+	/** "Search near a venue": the search centre. `location` stays the original town/city search. */
+	anchor?: SearchAnchor;
 	results: Record<VenueType, NormalizedVenue[]>;
 };
 
@@ -35,7 +38,10 @@ export function validateSnapshot(value: unknown): SearchSnapshot | undefined {
 	const longitude = location.lon;
 	if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90 || !Number.isFinite(longitude) || longitude < -180 || longitude > 180) return undefined;
 	if (!Number.isSafeInteger(value.groupSize) || Number(value.groupSize) < 1 || Number(value.groupSize) > 10000) return undefined;
-	if (typeof value.radiusKm !== "number" || ![1, 2, 5, 10, 20].includes(value.radiusKm)) return undefined;
+	if (!isRadiusKm(value.radiusKm)) return undefined;
+	// Optional and backward compatible: snapshots saved before anchors simply have no `anchor` key.
+	const anchor = value.anchor === undefined ? undefined : parseSearchAnchor(value.anchor);
+	if (value.anchor !== undefined && !anchor) return undefined;
 	if (!Array.isArray(value.types) || value.types.length < 1 || value.types.length > venueTypes.length ||
 		value.types.some((type) => typeof type !== "string" || !venueTypes.includes(type as VenueType)) ||
 		new Set(value.types).size !== value.types.length) return undefined;
@@ -58,6 +64,7 @@ export function validateSnapshot(value: unknown): SearchSnapshot | undefined {
 		types,
 		...(typeof value.prompt === "string" && value.prompt.trim() ? { prompt: value.prompt.trim() } : {}),
 		...(isSearchIntent(value.intent) ? { intent: value.intent } : {}),
+		...(anchor ? { anchor } : {}),
 		results,
 	};
 }
