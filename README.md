@@ -22,6 +22,20 @@
 - **Limits and safety**: per hour at most 5 links per mailbox from one network, 20 per mailbox from anywhere (30 per day), 20 per client address and 60 per network (IPv4 /24, IPv6 /64). `+tags` and Gmail dots count as the same mailbox, so one network can't lock someone out of their own inbox and addresses can't be varied to dodge limits. There is deliberately no global cap (a few networks could block every sign-in); above 300 links an hour a warning is logged, and Cloudflare's daily sending quota bounds cost. Only hashes are stored. Party and member names appear in an email only for a verified "your own place" request. State-changing API requests must be JSON and are refused from another website (`Origin` / `Sec-Fetch-Site`).
 - **Email**: sent with [Cloudflare Email Service](https://developers.cloudflare.com/email-service/) through the Worker `send_email` binding `EMAIL`, from `hello@christmasdo.app` (`src/worker/lib/mailer.ts`; swapping provider changes only that file). Links in emails always point at `https://christmasdo.app` (or the local dev origin).
 
+## For venues (business profiles)
+
+- **Claim or create**: a venue signs in with the same magic-link account, then chooses “Is this your venue?” on its search result (`/business/claim`) or adds a venue that isn’t in map data (`/business/venues/new`). Claims are approved automatically when the account’s email is at the venue website’s registrable domain (read fresh from Geoapify Place Details, never from the client); free webmail and shared website platforms never match. Everything else, and every new venue, waits for a site admin. One owner per venue.
+- **Profiles**: description (≤ 600 characters), seated/standing capacity, price per head range, private hire, website and phone (`/business/venues/:id`). Profile data appears on search results (with a “Verified venue” badge) only while the venue is **published and its listing is active or comped**; listing costs £10 per venue per month (billing to come; `ListingStatusCard` shows the state).
+- **Site admins** (`/business/admin`): review claims and new venues, comp listings (free), and grant or revoke the `site_admin` role. Only site admins see claimant and owner emails. Role changes are recorded in `role_audit`; the last admin can’t be removed or delete their account.
+- **Making the first site admin** (one-off, run it yourself; no code path ever grants the role). Sign in to christmasdo.app once with your address, then:
+
+  ```bash
+  npx wrangler d1 execute christmasdo-db --remote --command "INSERT INTO user_roles (user_id, role, created_at) SELECT id, 'site_admin', unixepoch() * 1000 FROM users WHERE email = lower('you@example.com')"
+  ```
+
+  Replace `you@example.com` with your own address. Further admins are added from `/business/admin`.
+- Photos are not supported yet.
+
 ## Party tabs
 
 Each tab is a self-contained feature (route module, migration and client folder); see `CLAUDE.md` for how they plug in.

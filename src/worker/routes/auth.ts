@@ -8,7 +8,8 @@
  *   POST   /verify                { token, linkMembership? } → { user, returnTo, linked } and the session cookie
  *   GET    /me                    { user | null, parties: [...] } (organised and joined)
  *   PATCH  /me                    { displayName }
- *   DELETE /me                    delete the account (refused while it organises a party)
+ *   DELETE /me                    delete the account (refused while it organises a party, runs a paid venue
+ *                                 listing, or is the last site admin)
  *   POST   /sign-out              end this session (this device forgets account-linked memberships)
  *   POST   /sign-out-everywhere   end every session of this account
  *

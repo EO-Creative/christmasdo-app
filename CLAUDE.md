@@ -20,7 +20,8 @@ autodeploy via Workers Builds; remote D1 migrations are applied manually **befor
 
 ```
 migrations/NNNN_name.sql          D1 schema, applied in filename order
-src/shared/                       code used by both Worker and client (search-intent.ts)
+src/shared/                       code used by both Worker and client (search-intent.ts; venue-key.ts sourceKey;
+                                  venue-domain.ts email-domain verification; venue-profile.ts limits/categories/DTOs)
 src/worker/
   index.ts                        entry: mounts route modules from ONE list (routeModules)
   types.ts                        AppEnv / WorkerBindings (DB, AI, GEOAPIFY_API_KEY)
@@ -33,7 +34,12 @@ src/worker/
   lib/members.ts                  onAppSql()/isOnApp(): the ONE definition of "on the app" (not a device-less guest)
   lib/money.ts                    formatPence() for human-readable money in error messages
   lib/geoapify.ts, lib/search-snapshot.ts   venue search internals
-  routes/                         one Hono sub-app per area: auth, locations, interpret, venues, searches, parties
+  lib/venues.ts                   venue business profiles: liveVenueSql()/isVenueLive() (the ONE listing rule),
+                                  requireVenueManager, profile validation, search merge, account-deletion rules
+  lib/venue-places.ts             fetchPlaceDetails(): trusted Geoapify Place Details for one place
+  lib/site-roles.ts               isSiteAdmin/requireSiteAdmin (user_roles), roleAuditStatement()
+  routes/                         one Hono sub-app per area: auth, locations, interpret, venues, searches, parties,
+                                  business (/api/business: venue claims/profiles), admin (/api/admin: site admins)
   test-support/sqlite-d1.mjs      D1 adapter on node:sqlite for tests (all migrations applied)
   test-support/auth.mjs           callApi(), signIn(), fakeEmail(), makeLegacyParty() for tests
 src/react-app/
@@ -46,7 +52,10 @@ src/react-app/
   auth/                           AuthProvider/useAuth, SignInForm, /sign-in, /auth/verify, /account, header AccountMenu
   landing/                        "/" landing + create-party form (signed-out drafts resume after sign-in)
   party/                          PartyProvider/party-context (PartyContext), PartyPage, JoinPrompt, Overview, tabs.tsx
-  venues/                         VenueFinder (standalone + embedded), VenuesTab, VenuesOverviewCard, map
+  venues/                         VenueFinder (standalone + embedded), VenuesTab, VenuesOverviewCard, map,
+                                  VenueProfileBits (verified profile on result cards, "Is this your venue?")
+  business/                       /business pages: BusinessPage, ClaimVenuePage, NewVenuePage, VenueEditorPage,
+                                  BusinessAdminPage, ListingStatusCard (billing placeholder), business-api.ts
 ```
 
 ### Routes
@@ -61,6 +70,10 @@ src/react-app/
 | `/sign-in?returnTo=<path>` | Request a magic link |
 | `/auth/verify?token=<token>` | Magic link target: strips the token, POSTs it, then goes to `returnTo` (default `/account`) |
 | `/account` | Profile, parties, sign out, delete account |
+| `/business` | For venues: what profiles do, listing price, the account's venues and claims |
+| `/business/claim?sourceKey=&placeId=&name=` | Claim a map venue (linked from "Is this your venue?" on result cards) |
+| `/business/venues/new`, `/business/venues/:venueId` | Add a venue not in map data; edit a venue's profile (managers) |
+| `/business/admin` | Site admins: claim/new-venue review, comp listings, grant/revoke site admins |
 
 Cloudflare serves `index.html` for unknown navigation paths (`not_found_handling: single-page-application`).
 
@@ -71,6 +84,13 @@ Cloudflare serves `index.html` for unknown navigation paths (`not_found_handling
   `__Host-cd_session`, 30 days, sliding), `magic_links` (15 minutes, single use). Tokens are stored as
   SHA-256 only. Resolve the caller with `getSessionUser(c)` (cached per request, never throws) or
   `requireUser(c)` (401). Never log emails or tokens; party/guest DTOs may expose `hasAccount` at most.
+- **Site roles vs relationships.** A site-wide *role* lives in `user_roles` (0014; only `site_admin` today),
+  checked with `isSiteAdmin(c)`/`requireSiteAdmin(c)` (lib/site-roles.ts, cached per request). Every
+  grant/revoke/account deletion writes a `role_audit` row in the same batch (`roleAuditStatement`). No code
+  path grants a role automatically (the first admin is a manual SQL insert, README); the last admin can't
+  be revoked or delete their account. Party organiser (`parties.organiser_user_id`), party member
+  (`party_members.user_id`) and venue manager (`venue_managers`) are per-resource *relationships*, not
+  roles — never model them as user types.
 - **Accounts are required for organisers, optional for invitees.** `parties.organiser_user_id` is the
   organiser; `party_members.user_id` links a member to an account (unique per party). A signed-in user is
   their member on every device. Membership is linked only by joining while signed in, by claiming a
@@ -119,6 +139,38 @@ Cloudflare serves `index.html` for unknown navigation paths (`not_found_handling
   for data that may safely vanish with the member. A non-organiser "leaving" a guest row the organiser
   added only unlinks their device (Guests & RSVP).
 - Member order is `created_at ASC, rowid ASC` (join order, deterministic for same-millisecond joins).
+
+### Venue business profiles (0014)
+
+- **Identity**: every venue search result has `sourceKey` (src/shared/venue-key.ts: `osm:node|way|relation/<id>`
+  from `datasource.raw`, else `geoapify:<place_id>`; `isVenueSourceKey()` validates). `venues.source_key`
+  (UNIQUE, NULL for venues created by a business) joins profiles to map places. Results cached before
+  0014 lack it for up to 12 hours.
+- **Tables**: `venues` (profile + `status` draft|pending_review|published|rejected + `listing_status`
+  inactive|active|comped + `listing_active_until` ms), `venue_managers` (one `owner` per venue, partial
+  unique index; `manager` reserved for invited editors), `venue_claims` (email_domain|manual,
+  pending|approved|rejected, `decided_by_user_id`).
+- **Live = public**: `liveVenueSql(alias)` / `isVenueLive(row)` in lib/venues.ts are the ONLY definition:
+  `status = 'published'` AND (`listing_status = 'comped'` OR (`'active'` AND `listing_active_until` > now)).
+  **Billing** only writes `listing_status`/`listing_active_until` (and its own tables) and fills
+  `business/ListingStatusCard.tsx`; it must not re-implement the rule. Account deletion
+  (`venueAccountDeletion`) refuses while an owned venue has a running paid listing — billing should
+  cancel the subscription there (or extend that helper).
+- **Search merge**: routes/venues.ts calls `withVenueProfiles()` after `getCachedVenueResults`, so profile
+  edits and listing changes are never cached. Matching results gain `venueId, verified, description,
+  capacitySeated, capacityStanding, pricePerHead {minPence,maxPence}, privateHire` (additive); a profile
+  capacity below the group size drops the result; unmatched live profiles inside the radius, of a
+  requested type (and category when the search narrowed it) are injected as `id: "venue:<uuid>"` (≤ 5 per type).
+- **Claims**: `POST /api/business/claims { sourceKey, placeId, note? }` re-reads the place with
+  `fetchPlaceDetails` (never trusts client data), checks it is that sourceKey, creates a `draft` venue
+  row if needed, and auto-approves (owner + `published`) only when there's no owner and
+  `emailMatchesWebsite(email, freshWebsite)` (src/shared/venue-domain.ts). Otherwise pending for
+  `/api/admin`. New venues (`POST /api/business/venues`) are owned by their creator at once and start
+  `pending_review`. Claims + creates: 10 per account per day (`auth_rate_limits`), 5 pending claims,
+  20 venues per account.
+- **Enrichment** should key on `venues.source_key` / `geoapify_place_id` and may reuse
+  `fetchPlaceDetails`/`placeDetailsFromProperties`. Never expose manager/claimant emails outside
+  `/api/admin`. Photos are not supported yet.
 
 ### API conventions
 
