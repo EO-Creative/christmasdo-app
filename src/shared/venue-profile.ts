@@ -19,7 +19,9 @@ export const LISTING_PRICE_PENCE_PER_MONTH = 1000;
 export type VenueStatus = "draft" | "pending_review" | "published" | "rejected";
 export type ListingStatus = "inactive" | "active" | "comped";
 export type VenueClaimStatus = "pending" | "approved" | "rejected";
-export type VenueClaimMethod = "email_domain" | "manual";
+export type VenueClaimMethod = "email_domain" | "manual" | "admin_assigned";
+/** Why a venue is waiting in the admin review queue (venues.review_reason). */
+export type VenueReviewReason = "new_venue" | "domain_match" | "changed" | "resubmitted" | "orphaned";
 
 /** Categories a business can choose, by venue type. Keys follow Geoapify's category names. */
 export const venueCategoryOptions: Record<VenueType, ReadonlyArray<{ key: string; label: string }>> = {
@@ -77,6 +79,8 @@ export interface ManagedVenueDto extends VenueProfileFields {
 	lon: number;
 	status: VenueStatus;
 	listing: { status: ListingStatus; activeUntil: number | null; live: boolean };
+	/** First publish review: published only by a site admin; `changedSinceReview` after later edits. */
+	review: { reason: VenueReviewReason | null; reviewedAt: number | null; changedSinceReview: boolean };
 	role: "owner" | "manager" | null;
 	createdAt: number;
 	updatedAt: number;
@@ -103,9 +107,27 @@ export interface VenueProfileAugment {
 	privateHire?: boolean;
 }
 
+/**
+ * Every key a live profile adds to a search result. Shared-search snapshots and shortlist entries are
+ * client-supplied, so these are always stripped on save and re-applied from the database on read.
+ */
+export const PROFILE_RESULT_KEYS = [
+	"venueId", "verified", "description", "capacitySeated", "capacityStanding", "pricePerHead", "privateHire",
+] as const;
+
+/** A copy of a search result without profile-derived fields. */
+export function stripProfileFields<T extends object>(venue: T): T {
+	const copy = { ...venue } as Record<string, unknown>;
+	for (const key of PROFILE_RESULT_KEYS) delete copy[key];
+	return copy as T;
+}
+
+const isCount = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value > 0;
+const isPence = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
 /** The largest stated capacity, or undefined. */
-export function profileCapacity(profile: { capacitySeated?: number | null; capacityStanding?: number | null }): number | undefined {
-	const values = [profile.capacitySeated, profile.capacityStanding].filter((value): value is number => typeof value === "number");
+export function profileCapacity(profile: { capacitySeated?: unknown; capacityStanding?: unknown }): number | undefined {
+	const values = [profile.capacitySeated, profile.capacityStanding].filter(isCount);
 	return values.length ? Math.max(...values) : undefined;
 }
 
@@ -116,9 +138,10 @@ export function formatPounds(pence: number): string {
 }
 
 /** "£25–£40 per head", "From £25 per head", "Up to £40 per head", or "" when unknown. */
-export function formatPricePerHead(price: { minPence: number | null; maxPence: number | null } | null | undefined): string {
-	if (!price) return "";
-	const { minPence, maxPence } = price;
+export function formatPricePerHead(price: { minPence: unknown; maxPence: unknown } | null | undefined): string {
+	if (!price || typeof price !== "object") return "";
+	const minPence = isPence(price.minPence) ? price.minPence : null;
+	const maxPence = isPence(price.maxPence) ? price.maxPence : null;
 	if (minPence !== null && maxPence !== null) {
 		return minPence === maxPence ? `${formatPounds(minPence)} per head` : `${formatPounds(minPence)}–${formatPounds(maxPence)} per head`;
 	}

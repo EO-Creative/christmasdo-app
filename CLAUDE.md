@@ -146,16 +146,29 @@ Cloudflare serves `index.html` for unknown navigation paths (`not_found_handling
   from `datasource.raw`, else `geoapify:<place_id>`; `isVenueSourceKey()` validates). `venues.source_key`
   (UNIQUE, NULL for venues created by a business) joins profiles to map places. Results cached before
   0014 lack it for up to 12 hours.
-- **Tables**: `venues` (profile + `status` draft|pending_review|published|rejected + `listing_status`
-  inactive|active|comped + `listing_active_until` ms), `venue_managers` (one `owner` per venue, partial
-  unique index; `manager` reserved for invited editors), `venue_claims` (email_domain|manual,
+- **Tables**: `venues` (profile + `website_domain` + `status` draft|pending_review|published|rejected +
+  `review_reason`/`reviewed_at`/`changed_since_review` + `listing_status` inactive|active|comped +
+  `listing_active_until` ms), `venue_managers` (one `owner` per venue, partial unique index; `manager`
+  reserved for invited editors), `venue_claims` (email_domain|manual|admin_assigned,
   pending|approved|rejected, `decided_by_user_id`).
+- **First publish review** (the rule): only a site admin publishes a venue — `POST /api/admin/venues/:id/review`
+  approve, or approving a manual claim on a `draft` map venue. Nothing else sets `status = 'published'`.
+  An email-domain match makes the claimant owner at once, but the venue waits in `pending_review`
+  (`review_reason = 'domain_match'`); new venues wait as `'new_venue'`. On a published venue, changing
+  the **name or website** sends it back to `pending_review` (`'changed'`); other edits stay live and set
+  `changed_since_review` (cleared on approval). An owner deleting their account leaves owned venues in
+  `pending_review` (`'orphaned'`) with a comp dropped; admins reassign with `POST /api/admin/venues/:id/owner`.
+  Admins see `review.reason` in the queue.
 - **Live = public**: `liveVenueSql(alias)` / `isVenueLive(row)` in lib/venues.ts are the ONLY definition:
   `status = 'published'` AND (`listing_status = 'comped'` OR (`'active'` AND `listing_active_until` > now)).
   **Billing** only writes `listing_status`/`listing_active_until` (and its own tables) and fills
   `business/ListingStatusCard.tsx`; it must not re-implement the rule. Account deletion
   (`venueAccountDeletion`) refuses while an owned venue has a running paid listing — billing should
   cancel the subscription there (or extend that helper).
+- **Shared searches**: snapshot and shortlist venues are client-supplied, so `stripProfileFields`
+  (src/shared/venue-profile.ts, `PROFILE_RESULT_KEYS`) removes every profile key on save, and
+  `GET /api/searches/:id` re-applies current live profiles with `applyLiveProfiles()` (augment only).
+  Add any new profile-derived result key to `PROFILE_RESULT_KEYS`.
 - **Search merge**: routes/venues.ts calls `withVenueProfiles()` after `getCachedVenueResults`, so profile
   edits and listing changes are never cached. Matching results gain `venueId, verified, description,
   capacitySeated, capacityStanding, pricePerHead {minPence,maxPence}, privateHire` (additive); a profile
@@ -163,9 +176,14 @@ Cloudflare serves `index.html` for unknown navigation paths (`not_found_handling
   requested type (and category when the search narrowed it) are injected as `id: "venue:<uuid>"` (≤ 5 per type).
 - **Claims**: `POST /api/business/claims { sourceKey, placeId, note? }` re-reads the place with
   `fetchPlaceDetails` (never trusts client data), checks it is that sourceKey, creates a `draft` venue
-  row if needed, and auto-approves (owner + `published`) only when there's no owner and
-  `emailMatchesWebsite(email, freshWebsite)` (src/shared/venue-domain.ts). Otherwise pending for
-  `/api/admin`. New venues (`POST /api/business/venues`) are owned by their creator at once and start
+  row if needed, and grants ownership automatically only when there's no owner,
+  `emailMatchesWebsite(email, freshWebsite)` holds (src/shared/venue-domain.ts: registrable domains from
+  the Public Suffix List via `tldts`, ICANN + private sections, failing closed; free webmail and shared
+  platforms never match), and no other venue uses that domain (`venues.website_domain`, or a nearby map
+  place via `nearbyPlaceSharesDomain`; a provider error counts as shared). Otherwise pending for
+  `/api/admin`. Claim decisions are race-safe (every effect guarded by "this decision approved the
+  claim"; the one-owner index aborts a conflicting batch) and respect the venue limit unless
+  `overrideLimit`. The claim page shows the server-resolved name (`GET /api/business/places/:placeId`). New venues (`POST /api/business/venues`) are owned by their creator at once and start
   `pending_review`. Claims + creates: 10 per account per day (`auth_rate_limits`), 5 pending claims,
   20 venues per account.
 - **Enrichment** should key on `venues.source_key` / `geoapify_place_id` and may reuse

@@ -34,7 +34,7 @@ import { apiError, noStore, readJsonObject, rejectUnknownKeys, requireDb } from 
 import { MailUnavailableError, sendMail } from "../lib/mailer.ts";
 import { MAX_PARTY_MEMBERS } from "../lib/parties.ts";
 import { findMemberByBrowser, getBrowserId, getMember, hashToken, requireParty } from "../lib/party-auth.ts";
-import { countSiteAdmins, roleAuditStatement } from "../lib/site-roles.ts";
+import { countSiteAdmins } from "../lib/site-roles.ts";
 import { isValidUuid, optionalText } from "../lib/validation.ts";
 import { venueAccountDeletion } from "../lib/venues.ts";
 
@@ -390,18 +390,35 @@ authRoutes.delete("/me", async (c) => {
 	const venues = await venueAccountDeletion(db, user.id);
 	if (venues.blocker) throw apiError(409, venues.blocker);
 	// Site roles cascade, but the last site admin can't leave the site without one.
+	const lastAdminMessage = "You're the only site admin. Make someone else a site admin first, then delete your account.";
 	const isAdmin = await db.prepare("SELECT 1 AS ok FROM user_roles WHERE user_id = ? AND role = 'site_admin'").bind(user.id).first();
-	if (isAdmin && (await countSiteAdmins(db)) <= 1) {
-		throw apiError(409, "You're the only site admin. Make someone else a site admin first, then delete your account.");
-	}
+	if (isAdmin && (await countSiteAdmins(db)) <= 1) throw apiError(409, lastAdminMessage);
+	const now = Date.now();
 	// Memberships stay (user_id becomes NULL, so the person is no longer recognised on other devices);
 	// sessions, venue manager rows, venue claims and site roles cascade.
-	await db.batch([
-		...(isAdmin ? [roleAuditStatement(db, "account_deleted", user.id, user.id)] : []),
-		...venues.statements,
-		db.prepare("DELETE FROM magic_links WHERE email = ?").bind(user.email),
-		db.prepare("DELETE FROM users WHERE id = ? AND NOT EXISTS (SELECT 1 FROM parties WHERE organiser_user_id = ?)").bind(user.id, user.id),
-	]);
+	try {
+		await db.batch([
+			// Atomic guard: if this account is (still) the only site admin, or organises a party after all,
+			// insert a row that breaks role_audit's CHECK constraint, aborting and rolling back the batch.
+			db.prepare(`INSERT INTO role_audit (id, action, role, created_at) SELECT ?, 'deletion_guard', 'site_admin', ?
+				WHERE (EXISTS (SELECT 1 FROM user_roles WHERE user_id = ? AND role = 'site_admin')
+					AND (SELECT COUNT(*) FROM user_roles WHERE role = 'site_admin') <= 1)
+				OR EXISTS (SELECT 1 FROM parties WHERE organiser_user_id = ?)`).bind(crypto.randomUUID(), now, user.id, user.id),
+			// Only for a site admin; written before the delete (ON DELETE SET NULL then clears the ids).
+			db.prepare(`INSERT INTO role_audit (id, action, role, actor_user_id, target_user_id, created_at)
+				SELECT ?, 'account_deleted', 'site_admin', ?, ?, ? WHERE EXISTS (SELECT 1 FROM user_roles WHERE user_id = ? AND role = 'site_admin')`)
+				.bind(crypto.randomUUID(), user.id, user.id, now, user.id),
+			...venues.statements,
+			db.prepare("DELETE FROM magic_links WHERE email = ?").bind(user.email),
+			db.prepare("DELETE FROM users WHERE id = ?").bind(user.id),
+		]);
+	} catch (error) {
+		if (error instanceof Error && /CHECK constraint/i.test(error.message)) {
+			const organisesNow = await db.prepare("SELECT 1 AS ok FROM parties WHERE organiser_user_id = ?").bind(user.id).first();
+			throw apiError(409, organisesNow ? "You organise a party. Delete it first (Overview → Delete party), then delete your account." : lastAdminMessage);
+		}
+		throw error;
+	}
 	clearSessionCookie(c);
 	noStore(c);
 	return c.json({ ok: true });

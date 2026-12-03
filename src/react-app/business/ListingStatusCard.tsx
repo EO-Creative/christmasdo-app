@@ -35,7 +35,7 @@ export function ListingStatusCard({ venue }: { venue: ManagedVenueDto }) {
 				{listing.live
 					? "Your profile shows in search results with a “Verified venue” badge."
 					: waiting
-						? "Your profile will show in search once the venue is approved and listed."
+						? "Your profile will show in search once our team has reviewed the venue and it’s listed."
 						: "Your profile is saved but hidden from search until the venue is listed."}
 			</p>
 		</section>

@@ -3,6 +3,7 @@ import { isSearchIntent, type SearchIntent, type VenueType } from "../../shared/
 import { venueTypes, type NormalizedVenue } from "./geoapify.ts";
 import { isRecord } from "./validation.ts";
 import { isRadiusKm, parseSearchAnchor, type SearchAnchor } from "../../shared/venue-search.ts";
+import { stripProfileFields } from "../../shared/venue-profile.ts";
 
 export type SearchSnapshot = {
 	location: { label: string; lat: number; lon: number };
@@ -53,7 +54,9 @@ export function validateSnapshot(value: unknown): SearchSnapshot | undefined {
 		const venues = value.results[type];
 		if (!Array.isArray(venues) || venues.length > 200 || venues.some((venue) => !isValidVenue(venue))) return undefined;
 		venueCount += venues.length;
-		results[type] = venues as NormalizedVenue[];
+		// Venue business profile fields are never trusted from a client: they are re-applied from the
+		// database when the search is read (GET /api/searches/:id).
+		results[type] = (venues as NormalizedVenue[]).map(stripProfileFields);
 	}
 	if (venueCount > 600 || venueTypes.some((type) => !types.includes(type) && results[type].length > 0)) return undefined;
 

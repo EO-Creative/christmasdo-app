@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { emailMatchesWebsite, registrableDomain, websiteRegistrableDomain } from "./venue-domain.ts";
-import { formatPricePerHead, profileCapacity } from "./venue-profile.ts";
+import { formatPricePerHead, profileCapacity, stripProfileFields } from "./venue-profile.ts";
 import { isVenueSourceKey, venueSourceKey } from "./venue-key.ts";
 
 test("source keys come from the OSM element, else the Geoapify place id", () => {
@@ -55,6 +55,26 @@ test("email domain matching for automatic claims", () => {
 	assert.equal(emailMatchesWebsite("someone@wixsite.com", "https://kingsarms.wixsite.com/home"), false);
 });
 
+test("the Public Suffix List decides registrable domains (no two-label fallback), failing closed", () => {
+	// Multi-label suffixes outside any hand-written list, ICANN and private sections.
+	for (const [attacker, victim] of [
+		["evil.uk.com", "kingsarms.uk.com"], ["evil.com.pl", "kingsarms.com.pl"], ["evil.co.at", "kingsarms.co.at"],
+		["evil.com.es", "kingsarms.com.es"], ["evil.gb.net", "kingsarms.gb.net"], ["evil.co.th", "kingsarms.co.th"],
+		["evil.wixsite.com", "kingsarms.wixsite.com"], ["evil.github.io", "kingsarms.github.io"],
+	]) {
+		assert.equal(emailMatchesWebsite(`a@${attacker}`, `https://${victim}/`), false, `${attacker} vs ${victim}`);
+		assert.equal(registrableDomain(`www.${victim}`), victim);
+	}
+	assert.equal(emailMatchesWebsite("owner@kingsarms.com.pl", "https://www.kingsarms.com.pl"), true);
+	assert.equal(emailMatchesWebsite("owner@kingsarms.uk.com", "https://kingsarms.uk.com"), true);
+	// A bare platform suffix or an unknown TLD has no registrable domain: never a match.
+	assert.equal(registrableDomain("wixsite.com"), undefined);
+	assert.equal(registrableDomain("uk.com"), undefined);
+	assert.equal(registrableDomain("kingsarms.notarealtld"), undefined);
+	assert.equal(emailMatchesWebsite("owner@kingsarms.notarealtld", "https://kingsarms.notarealtld"), false);
+	assert.equal(emailMatchesWebsite("owner@wixsite.com", "https://kingsarms.wixsite.com"), false);
+});
+
 test("profile helpers", () => {
 	assert.equal(profileCapacity({ capacitySeated: 40, capacityStanding: 80 }), 80);
 	assert.equal(profileCapacity({ capacitySeated: null, capacityStanding: undefined }), undefined);
@@ -63,4 +83,13 @@ test("profile helpers", () => {
 	assert.equal(formatPricePerHead({ minPence: 2500, maxPence: null }), "From £25 per head");
 	assert.equal(formatPricePerHead({ minPence: null, maxPence: 4000 }), "Up to £40 per head");
 	assert.equal(formatPricePerHead(null), "");
+	// Tolerant of non-numeric values (stored or forged data never renders "£NaN").
+	assert.equal(formatPricePerHead({ minPence: "2500", maxPence: Number.NaN }), "");
+	assert.equal(formatPricePerHead("cheap"), "");
+	assert.equal(profileCapacity({ capacitySeated: "40", capacityStanding: Number.NaN }), undefined);
+});
+
+test("stripProfileFields removes every profile-derived key", () => {
+	const stripped = stripProfileFields({ id: "x", tags: { name: "A" }, verified: true, venueId: "v", description: "d", capacitySeated: 1, capacityStanding: 2, pricePerHead: {}, privateHire: true });
+	assert.deepEqual(stripped, { id: "x", tags: { name: "A" } });
 });

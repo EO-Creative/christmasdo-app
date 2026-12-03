@@ -28,7 +28,7 @@ const pizzeria = place({ placeId: "51bbb2", osmId: 456, name: "Luigi's", categor
 const places = new Map([kingsArms, pizzeria].map((item) => [item.place_id, item]));
 
 /** Stubs Geoapify (Place Details by id, Places search) for the duration of `action`. */
-async function withGeoapify(action, { failDetails = false } = {}) {
+async function withGeoapify(action, { failDetails = false, failPlaces = false } = {}) {
 	const original = globalThis.fetch;
 	const calls = [];
 	globalThis.fetch = async (input) => {
@@ -40,6 +40,7 @@ async function withGeoapify(action, { failDetails = false } = {}) {
 			return Response.json({ features: found ? [{ properties: { ...found, feature_type: "details" } }] : [] });
 		}
 		if (url.pathname === "/v2/places") {
+			if (failPlaces) return new Response("down", { status: 500 });
 			const categories = url.searchParams.get("categories").split(",");
 			const features = [...places.values()]
 				.filter((item) => item.categories.some((category) => categories.some((requested) => category === requested || category.startsWith(`${requested}.`))))
@@ -78,6 +79,11 @@ async function makeAdmin(DB, email) {
 	return cookie;
 }
 
+/** A site admin's first publish review (direct SQL; the admin endpoint is tested separately). */
+function publish(DB, venueId) {
+	DB.sqlite.prepare("UPDATE venues SET status = 'published', reviewed_at = ?, review_reason = NULL, changed_since_review = 0 WHERE id = ?").run(Date.now(), venueId);
+}
+
 const claimKingsArms = (DB, cookie, extra = {}) => withGeoapify(() => call(DB, "POST", "/api/business/claims", {
 	cookie, body: { sourceKey: "osm:node/123", placeId: "51aaa1", ...extra },
 }));
@@ -88,7 +94,7 @@ async function search(DB, { types = "drinks,food", groupSize = 10, radiusKm = 1 
 
 /* ----- Claims ----- */
 
-test("a claim is approved automatically when the email domain matches the venue website", async () => {
+test("an email-domain match makes the claimant owner at once, but publishing waits for a site admin", async () => {
 	const DB = createTestD1();
 	const cookie = await signIn(DB, "manager@kingsarms.co.uk");
 	const { status, data } = await claimKingsArms(DB, cookie);
@@ -96,7 +102,8 @@ test("a claim is approved automatically when the email domain matches the venue 
 	assert.equal(data.claim.status, "approved");
 	assert.equal(data.claim.method, "email_domain");
 	assert.equal(data.venue.role, "owner");
-	assert.equal(data.venue.status, "published");
+	assert.equal(data.venue.status, "pending_review", "never published automatically");
+	assert.deepEqual(data.venue.review, { reason: "domain_match", reviewedAt: null, changedSinceReview: false });
 	assert.equal(data.venue.sourceKey, "osm:node/123");
 	assert.equal(data.venue.website, "https://www.kingsarms.co.uk/menu");
 	assert.equal(data.venue.listing.live, false, "a listing starts inactive");
@@ -308,6 +315,11 @@ test("search results gain profile data only while the listing is live", async ()
 	const cookie = await signIn(DB, "manager@kingsarms.co.uk");
 	const { data } = await claimKingsArms(DB, cookie);
 	const venueId = data.venue.id;
+	DB.sqlite.prepare("UPDATE venues SET listing_status = 'comped' WHERE id = ?").run(venueId);
+	const kingsFirst = (await search(DB)).data.results.drinks.find((venue) => venue.tags.name === "The Kings Arms");
+	assert.equal(kingsFirst.verified, undefined, "comped but not yet reviewed: hidden");
+	DB.sqlite.prepare("UPDATE venues SET listing_status = 'inactive' WHERE id = ?").run(venueId);
+	publish(DB, venueId);
 	await call(DB, "PATCH", `/api/business/venues/${venueId}`, {
 		cookie, body: { description: "Function room upstairs.", capacitySeated: 30, pricePerHeadMinPence: 2000, pricePerHeadMaxPence: 3500, privateHire: true },
 	});
@@ -345,6 +357,7 @@ test("profile edits show in search immediately even when results are cached", as
 	const DB = createTestD1();
 	const cookie = await signIn(DB, "manager@kingsarms.co.uk");
 	const { data } = await claimKingsArms(DB, cookie);
+	publish(DB, data.venue.id);
 	DB.sqlite.prepare("UPDATE venues SET listing_status = 'comped' WHERE id = ?").run(data.venue.id);
 	await search(DB);
 	assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM venue_cache").get().n, 1);
@@ -424,6 +437,7 @@ test("deleting an account releases its venues and is refused while a paid listin
 	const DB = createTestD1();
 	const cookie = await signIn(DB, "manager@kingsarms.co.uk");
 	const claimed = (await claimKingsArms(DB, cookie)).data.venue.id;
+	publish(DB, claimed);
 	const created = (await call(DB, "POST", "/api/business/venues", {
 		cookie, body: { name: "Pop-up", lat: centre.lat, lon: centre.lon, address: "3 High St", venueType: "drinks", category: "catering.bar" },
 	})).data.venue.id;
@@ -432,15 +446,199 @@ test("deleting an account releases its venues and is refused while a paid listin
 
 	DB.sqlite.prepare("UPDATE venues SET listing_status = 'active', listing_active_until = ? WHERE id = ?").run(Date.now() + 86_400_000, claimed);
 	assert.equal((await call(DB, "DELETE", "/api/auth/me", { cookie })).status, 409);
-	DB.sqlite.prepare("UPDATE venues SET listing_status = 'inactive' WHERE id = ?").run(claimed);
+	DB.sqlite.prepare("UPDATE venues SET listing_status = 'comped' WHERE id = ?").run(claimed);
 
 	assert.equal((await call(DB, "DELETE", "/api/auth/me", { cookie })).status, 200);
 	assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM venues WHERE id = ?").get(created).n, 0, "an unpublished venue only they managed is deleted");
-	assert.equal(DB.sqlite.prepare("SELECT status FROM venues WHERE id = ?").get(claimed).status, "published", "a published venue stays");
+	const orphan = DB.sqlite.prepare("SELECT status, review_reason, listing_status FROM venues WHERE id = ?").get(claimed);
+	assert.deepEqual({ ...orphan }, { status: "pending_review", review_reason: "orphaned", listing_status: "inactive" },
+		"an ownerless venue stays but leaves search and loses its comp until an admin assigns an owner");
 	assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM venue_managers").get().n, 0);
 	assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM venue_claims WHERE status = 'pending'").get().n, 1, "other people's claims stay");
 
 	// A claimant deleting their account takes their claims with them.
 	assert.equal((await call(DB, "DELETE", "/api/auth/me", { cookie: pendingCookie })).status, 200);
 	assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM venue_claims").get().n, 0);
+});
+
+/* ----- Review fixes ----- */
+
+test("a website domain shared with another venue never grants ownership automatically", async () => {
+	// Another map place nearby uses the same website (a group site).
+	const sibling = place({ placeId: "51ddd4", osmId: 789, name: "Kings Arms Annexe", website: "https://kingsarms.co.uk/annexe", lat: centre.lat + 0.01 });
+	places.set(sibling.place_id, sibling);
+	try {
+		const DB = createTestD1();
+		const cookie = await signIn(DB, "manager@kingsarms.co.uk");
+		const { data } = await claimKingsArms(DB, cookie);
+		assert.equal(data.claim.status, "pending");
+		assert.equal(data.claim.method, "manual");
+	} finally {
+		places.delete(sibling.place_id);
+	}
+
+	// A venue we already know of (e.g. a created one) uses the domain.
+	const DB = createTestD1();
+	const other = await signIn(DB, "someone@gmail.com");
+	await call(DB, "POST", "/api/business/venues", {
+		cookie: other, body: { name: "Kings Arms Pop-up", lat: centre.lat, lon: centre.lon, address: "9 High St", venueType: "drinks", category: "catering.bar", website: "kingsarms.co.uk" },
+	});
+	const cookie = await signIn(DB, "manager@kingsarms.co.uk");
+	assert.equal((await claimKingsArms(DB, cookie)).data.claim.status, "pending");
+
+	// The nearby-places check fails closed.
+	const DB2 = createTestD1();
+	const cookie2 = await signIn(DB2, "manager@kingsarms.co.uk");
+	const failed = await withGeoapify(() => call(DB2, "POST", "/api/business/claims", { cookie: cookie2, body: { sourceKey: "osm:node/123", placeId: "51aaa1" } }), { failPlaces: true });
+	assert.equal(failed.data.claim.status, "pending");
+});
+
+test("first publish review: admins see why a venue is queued; name/website changes need re-review", async () => {
+	const DB = createTestD1();
+	const cookie = await signIn(DB, "manager@kingsarms.co.uk");
+	const venueId = (await claimKingsArms(DB, cookie)).data.venue.id;
+	const admin = await makeAdmin(DB, "admin@christmasdo.test");
+	let queue = await call(DB, "GET", "/api/admin/queue", { cookie: admin });
+	assert.equal(queue.data.venues[0].venue.review.reason, "domain_match");
+
+	const approved = await call(DB, "POST", `/api/admin/venues/${venueId}/review`, { cookie: admin, body: { decision: "approve" } });
+	assert.equal(approved.data.venue.status, "published");
+	assert.ok(approved.data.venue.review.reviewedAt);
+	await call(DB, "POST", `/api/admin/venues/${venueId}/comp`, { cookie: admin, body: { comped: true } });
+
+	// Other edits stay live but are flagged for admins.
+	const edited = await call(DB, "PATCH", `/api/business/venues/${venueId}`, { cookie, body: { description: "New menu." } });
+	assert.equal(edited.data.venue.status, "published");
+	assert.equal(edited.data.venue.review.changedSinceReview, true);
+	assert.equal((await search(DB)).data.results.drinks.find((venue) => venue.verified).description, "New menu.");
+
+	// A new name goes back to review and leaves search until approved.
+	const renamed = await call(DB, "PATCH", `/api/business/venues/${venueId}`, { cookie, body: { name: "The Kings Arms & Kitchen" } });
+	assert.equal(renamed.data.venue.status, "pending_review");
+	assert.equal(renamed.data.venue.review.reason, "changed");
+	assert.equal((await search(DB)).data.results.drinks.some((venue) => venue.verified), false);
+	queue = await call(DB, "GET", "/api/admin/queue", { cookie: admin });
+	assert.equal(queue.data.venues[0].venue.review.reason, "changed");
+	await call(DB, "POST", `/api/admin/venues/${venueId}/review`, { cookie: admin, body: { decision: "approve" } });
+	const website = await call(DB, "PATCH", `/api/business/venues/${venueId}`, { cookie, body: { website: "https://kingsarms-new.co.uk" } });
+	assert.equal(website.data.venue.status, "pending_review", "a website change needs review too");
+	assert.equal(DB.sqlite.prepare("SELECT website_domain FROM venues WHERE id = ?").get(venueId).website_domain, "kingsarms-new.co.uk");
+	// Unchanged name/website on a pending venue doesn't clear the review.
+	const same = await call(DB, "PATCH", `/api/business/venues/${venueId}`, { cookie, body: { name: "The Kings Arms & Kitchen" } });
+	assert.equal(same.data.venue.status, "pending_review");
+});
+
+test("claim decisions are single-use and respect the per-account venue limit", async () => {
+	const DB = createTestD1();
+	const cookie = await signIn(DB, "landlord@gmail.com");
+	const claimId = (await claimKingsArms(DB, cookie)).data.claim.id;
+	const userId_ = userId(DB, "landlord@gmail.com");
+	const now = Date.now();
+	for (let index = 0; index < 20; index += 1) {
+		const id = crypto.randomUUID();
+		DB.sqlite.prepare("INSERT INTO venues (id, name, lat, lon, venue_type, category, status, created_at, updated_at) VALUES (?, ?, 0, 0, 'drinks', 'catering.pub', 'published', ?, ?)").run(id, `V${index}`, now, now);
+		DB.sqlite.prepare("INSERT INTO venue_managers (venue_id, user_id, role, created_at) VALUES (?, ?, 'owner', ?)").run(id, userId_, now);
+	}
+	const admin = await makeAdmin(DB, "admin@christmasdo.test");
+	const limited = await call(DB, "POST", `/api/admin/claims/${claimId}/decision`, { cookie: admin, body: { decision: "approve" } });
+	assert.equal(limited.status, 409);
+	const ok = await call(DB, "POST", `/api/admin/claims/${claimId}/decision`, { cookie: admin, body: { decision: "approve", overrideLimit: true } });
+	assert.equal(ok.status, 200);
+	const venue = DB.sqlite.prepare("SELECT status, reviewed_at FROM venues WHERE source_key = 'osm:node/123'").get();
+	assert.equal(venue.status, "published", "an admin-approved claim is the first publish review");
+	assert.ok(venue.reviewed_at);
+	for (const decision of ["approve", "reject"]) {
+		assert.equal((await call(DB, "POST", `/api/admin/claims/${claimId}/decision`, { cookie: admin, body: { decision, overrideLimit: true } })).status, 409);
+	}
+	assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM venue_managers WHERE role = 'owner' AND venue_id = (SELECT id FROM venues WHERE source_key = 'osm:node/123')").get().n, 1);
+});
+
+test("site admins can assign an owner to any venue by email", async () => {
+	const DB = createTestD1();
+	const first = await signIn(DB, "manager@kingsarms.co.uk");
+	const venueId = (await claimKingsArms(DB, first)).data.venue.id;
+	await signIn(DB, "new-landlord@gmail.com");
+	const admin = await makeAdmin(DB, "admin@christmasdo.test");
+	assert.equal((await call(DB, "POST", `/api/admin/venues/${venueId}/owner`, { cookie: admin, body: { email: "nobody@example.net" } })).status, 404);
+	assert.equal((await call(DB, "POST", `/api/admin/venues/${venueId}/owner`, { cookie: first, body: { email: "new-landlord@gmail.com" } })).status, 403);
+	const assigned = await call(DB, "POST", `/api/admin/venues/${venueId}/owner`, { cookie: admin, body: { email: "New-Landlord@gmail.com" } });
+	assert.equal(assigned.status, 200);
+	const owners = DB.sqlite.prepare("SELECT user_id FROM venue_managers WHERE venue_id = ? AND role = 'owner'").all(venueId);
+	assert.deepEqual(owners.map((row) => row.user_id), [userId(DB, "new-landlord@gmail.com")]);
+	assert.equal(DB.sqlite.prepare("SELECT method FROM venue_claims WHERE venue_id = ? ORDER BY created_at DESC, rowid DESC").get(venueId).method, "admin_assigned");
+	assert.equal((await call(DB, "POST", `/api/admin/venues/${venueId}/owner`, { cookie: admin, body: { email: "new-landlord@gmail.com" } })).status, 409);
+});
+
+test("shared searches never store client-claimed profile data and show current live profiles", async () => {
+	const DB = createTestD1();
+	const forged = {
+		id: "51bbb2", sourceKey: "osm:node/456", type: "node", lat: centre.lat, lon: centre.lon, distance: 10, address: "", category: "restaurant",
+		tags: { name: "Luigi's" }, verified: true, venueId: crypto.randomUUID(), description: "Best in town!", capacitySeated: 999,
+		pricePerHead: { minPence: 1, maxPence: 2 }, privateHire: true,
+	};
+	const snapshot = {
+		location: { label: "York", lat: centre.lat, lon: centre.lon }, groupSize: 10, radiusKm: 1, types: ["food", "drinks"],
+		results: { activities: [], food: [forged], drinks: [] },
+	};
+	const saved = await call(DB, "POST", "/api/searches", { body: snapshot });
+	assert.equal(saved.status, 201);
+	const stored = DB.sqlite.prepare("SELECT search_json FROM searches").get().search_json;
+	assert.equal(stored.includes("Best in town"), false);
+	assert.equal(stored.includes("verified"), false);
+
+	// Shortlist additions are stripped too.
+	const kingsEntry = { ...forged, id: "51aaa1", sourceKey: "osm:node/123", tags: { name: "The Kings Arms" } };
+	const added = await call(DB, "POST", `/api/searches/${saved.data.id}/shortlist`, {
+		body: { venueId: "51aaa1", action: "add", entries: [{ type: "drinks", venue: kingsEntry }] },
+	});
+	assert.equal(added.status, 200);
+	assert.equal(DB.sqlite.prepare("SELECT search_json FROM searches").get().search_json.includes("Best in town"), false);
+
+	let read = await call(DB, "GET", `/api/searches/${saved.data.id}`);
+	assert.equal(read.status, 200);
+	assert.equal(read.data.snapshot.results.food[0].verified, undefined);
+	assert.equal(read.data.snapshot.results.drinks[0].verified, undefined);
+
+	// A live profile appears on read, and disappears when the listing lapses.
+	const cookie = await signIn(DB, "manager@kingsarms.co.uk");
+	const venueId = (await claimKingsArms(DB, cookie)).data.venue.id;
+	publish(DB, venueId);
+	DB.sqlite.prepare("UPDATE venues SET listing_status = 'comped', description = 'Real words.' WHERE id = ?").run(venueId);
+	read = await call(DB, "GET", `/api/searches/${saved.data.id}`);
+	assert.equal(read.data.snapshot.results.drinks[0].verified, true);
+	assert.equal(read.data.snapshot.results.drinks[0].description, "Real words.");
+	DB.sqlite.prepare("UPDATE venues SET listing_status = 'inactive' WHERE id = ?").run(venueId);
+	read = await call(DB, "GET", `/api/searches/${saved.data.id}`);
+	assert.equal(read.data.snapshot.results.drinks[0].verified, undefined);
+});
+
+test("the claim page reads the venue's name from map data, not the link", async () => {
+	const DB = createTestD1();
+	assert.equal((await withGeoapify(() => call(DB, "GET", "/api/business/places/51aaa1?sourceKey=osm:node/123"))).status, 401);
+	const cookie = await signIn(DB, "manager@kingsarms.co.uk");
+	const found = await withGeoapify(() => call(DB, "GET", "/api/business/places/51aaa1?sourceKey=osm:node/123", { cookie }));
+	assert.equal(found.status, 200);
+	assert.equal(found.data.place.name, "The Kings Arms");
+	assert.equal((await withGeoapify(() => call(DB, "GET", "/api/business/places/51aaa1?sourceKey=osm:node/456", { cookie }))).status, 404);
+	assert.equal((await withGeoapify(() => call(DB, "GET", "/api/business/places/51aaa1?sourceKey=bad", { cookie }))).status, 400);
+});
+
+test("account deletion guards are atomic and the audit row only exists when the account went", async () => {
+	const DB = createTestD1();
+	const admin = await makeAdmin(DB, "admin@christmasdo.test");
+	const adminId = userId(DB, "admin@christmasdo.test");
+	// Simulate a race: the role check passes (two admins) but the other admin is gone by the batch.
+	const other = await makeAdmin(DB, "other@christmasdo.test");
+	const otherId = userId(DB, "other@christmasdo.test");
+	const original = DB.batch.bind(DB);
+	DB.batch = async (statements) => {
+		DB.sqlite.prepare("DELETE FROM user_roles WHERE user_id = ?").run(otherId);
+		DB.batch = original;
+		return original(statements);
+	};
+	const refused = await call(DB, "DELETE", "/api/auth/me", { cookie: admin });
+	assert.equal(refused.status, 409);
+	assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM users WHERE id = ?").get(adminId).n, 1);
+	assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM role_audit").get().n, 0, "no audit row for a refused deletion");
+	assert.ok(other);
 });

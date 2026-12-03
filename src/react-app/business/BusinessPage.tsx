@@ -32,7 +32,7 @@ export function BusinessPage() {
 					<h2 id="business-how-heading">How it works</h2>
 					<ol className="business-steps">
 						<li><strong>Find your venue</strong> in the <Link to="/venues">venue finder</Link> and choose “Is this your venue?”, or <Link to="/business/venues/new">add a venue that isn’t on the map</Link>.</li>
-						<li><strong>Verify it.</strong> Sign in with an email at your venue’s website domain and it’s approved straight away. Otherwise our team checks it.</li>
+						<li><strong>Verify it.</strong> Sign in with an email at your venue’s website domain and you can manage it straight away. Otherwise our team checks your claim. We review every venue once before its profile goes public.</li>
 						<li><strong>Fill in your profile.</strong> It shows on your venue’s search result with a “Verified venue” badge while you’re listed.</li>
 					</ol>
 				</section>
@@ -48,7 +48,7 @@ export function BusinessPage() {
 				<section className="card business-signin">
 					<SignInForm
 						heading="Sign in to manage your venue"
-						lead="Use your work email: if it matches your venue’s website, your claim is approved instantly."
+						lead="Use your work email: if it matches your venue’s website, you can manage your venue straight away."
 						returnTo="/business"
 					/>
 				</section>

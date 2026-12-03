@@ -98,7 +98,13 @@ export function VenueEditorPage({ venueId }: { venueId: string }) {
 				<h1>{venue.name}</h1>
 				<span className={venueStatusPillClass(venue.status)}>{venueStatusLabel[venue.status]}</span>
 			</div>
-			{venue.status === "pending_review" && <p className="alert alert-info">Our team is checking this new venue. You can keep editing meanwhile.</p>}
+			{venue.status === "pending_review" && (
+				<p className="alert alert-info">
+					{venue.review.reason === "changed"
+						? "You changed the venue’s name or website, so our team is checking it again. It’s hidden from search until then."
+						: "Our team checks every venue before its profile shows in search. You can keep editing meanwhile."}
+				</p>
+			)}
 			{venue.status === "rejected" && (
 				<div className="alert alert-error">
 					<p>This venue wasn’t approved. Check the details, then send it for review again.</p>
@@ -109,6 +115,7 @@ export function VenueEditorPage({ venueId }: { venueId: string }) {
 			<form className="card stack" onSubmit={save}>
 				<h2>Profile</h2>
 				{venue.sourceKey && <p className="field-hint">The venue’s location comes from map data. Search results keep the map’s name and address; your profile adds to them.</p>}
+				{venue.status === "published" && <p className="field-hint">Changing the name or website sends the venue back for a quick review; other changes show straight away.</p>}
 				<VenueProfileForm draft={draft} onChange={setDraft} />
 				{error && <p className="alert alert-error" role="alert">{error}</p>}
 				<p role="status" aria-live="polite" className="business-saved">{saved}</p>

@@ -1,4 +1,19 @@
-import type { VenueClaimStatus, VenueStatus } from "../../shared/venue-profile.ts";
+import type { VenueClaimMethod, VenueClaimStatus, VenueReviewReason, VenueStatus } from "../../shared/venue-profile.ts";
+
+/** Why a venue is in the admin review queue. */
+export const reviewReasonLabel: Record<VenueReviewReason, string> = {
+	new_venue: "New venue (not in map data)",
+	domain_match: "Owner verified by email domain; first publish review",
+	changed: "Name or website changed",
+	resubmitted: "Resubmitted after rejection",
+	orphaned: "Owner deleted their account",
+};
+
+export const claimMethodLabel: Record<VenueClaimMethod, string> = {
+	email_domain: "Email domain matched",
+	manual: "Manual check needed",
+	admin_assigned: "Assigned by a site admin",
+};
 
 export const venueStatusLabel: Record<VenueStatus, string> = {
 	draft: "Not yet claimed",

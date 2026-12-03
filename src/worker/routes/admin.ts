@@ -2,10 +2,11 @@
  * Site admin tools (role `site_admin`, lib/site-roles.ts). Mounted at /api/admin. Every route requires
  * a signed-in site admin (401 / 403 otherwise). Only these routes return other people's emails.
  *
- *   GET    /queue                       pending venue claims and new venues awaiting review
+ *   GET    /queue                       pending claims, and venues in pending_review (with review.reason)
  *   GET    /venues?q=                   venues (latest 100, optional name filter) with listing state
- *   POST   /claims/:claimId/decision    { decision: "approve" | "reject", transferOwnership? }
- *   POST   /venues/:venueId/review      { decision: "approve" | "reject" } publish / unpublish a venue
+ *   POST   /claims/:claimId/decision    { decision, transferOwnership?, overrideLimit? } (approve publishes a draft)
+ *   POST   /venues/:venueId/review      { decision: "approve" | "reject" } publish (first publish review) / reject
+ *   POST   /venues/:venueId/owner       { email, overrideLimit? } make an existing account the owner
  *   POST   /venues/:venueId/comp        { comped: boolean } free listing (listing_status 'comped')
  *   GET    /site-admins                 admins + recent role audit
  *   POST   /site-admins                 { email } grant site_admin to an existing account
@@ -17,7 +18,7 @@ import { normaliseEmail } from "../lib/auth.ts";
 import { apiError, noStore, readJsonObject, rejectUnknownKeys, requireDb } from "../lib/http.ts";
 import { countSiteAdmins, MAX_SITE_ADMINS, requireSiteAdmin, roleAuditStatement } from "../lib/site-roles.ts";
 import { isValidUuid } from "../lib/validation.ts";
-import { findVenue, toManagedVenueDto, VENUE_COLUMNS, type VenueRow } from "../lib/venues.ts";
+import { findVenue, MAX_VENUES_PER_USER, toManagedVenueDto, VENUE_COLUMNS, type VenueRow } from "../lib/venues.ts";
 
 export const adminRoutes = new Hono<AppEnv>();
 
@@ -78,14 +79,26 @@ adminRoutes.get("/venues", async (c) => {
 	return c.json({ venues: results.map((row) => ({ ownerEmail: row.owner_email, venue: toManagedVenueDto(row, null, now) })) });
 });
 
+async function managedVenueCount(db: D1Database, userId: string): Promise<number> {
+	return (await db.prepare("SELECT COUNT(*) AS n FROM venue_managers WHERE user_id = ?").bind(userId).first<number>("n")) ?? 0;
+}
+
+function parseOverride(body: Record<string, unknown>): boolean {
+	if (body.overrideLimit !== undefined && typeof body.overrideLimit !== "boolean") throw apiError(400, "overrideLimit must be true or false.");
+	return body.overrideLimit === true;
+}
+
+const venueLimitMessage = `That account already manages ${MAX_VENUES_PER_USER} venues. Approve with “override the limit” if that's intended.`;
+
 adminRoutes.post("/claims/:claimId/decision", async (c) => {
 	const admin = await requireSiteAdmin(c);
 	const db = requireDb(c);
 	const claimId = uuidParam(c.req.param("claimId"), "claim");
 	const body = await readJsonObject(c, { maxBytes: 1024 });
-	rejectUnknownKeys(body, ["decision", "transferOwnership"]);
+	rejectUnknownKeys(body, ["decision", "transferOwnership", "overrideLimit"]);
 	if (body.decision !== "approve" && body.decision !== "reject") throw apiError(400, "Decide approve or reject.");
 	if (body.transferOwnership !== undefined && typeof body.transferOwnership !== "boolean") throw apiError(400, "transferOwnership must be true or false.");
+	const overrideLimit = parseOverride(body);
 	const claim = await db.prepare("SELECT id, venue_id, user_id, status FROM venue_claims WHERE id = ?").bind(claimId)
 		.first<{ id: string; venue_id: string; user_id: string; status: string }>();
 	if (!claim) throw apiError(404, "That claim doesn't exist.");
@@ -94,24 +107,43 @@ adminRoutes.post("/claims/:claimId/decision", async (c) => {
 	const decide = (status: "approved" | "rejected") =>
 		db.prepare("UPDATE venue_claims SET status = ?, decided_at = ?, decided_by_user_id = ? WHERE id = ? AND status = 'pending'")
 			.bind(status, now, admin.id, claim.id);
+	const alreadyDecided = () => apiError(409, "That claim has already been decided.");
 
 	if (body.decision === "reject") {
-		await decide("rejected").run();
+		const result = await decide("rejected").run();
+		if (!result.meta.changes) throw alreadyDecided();
 		noStore(c);
 		return c.json({ ok: true, status: "rejected" });
 	}
 	const owner = await db.prepare("SELECT user_id FROM venue_managers WHERE venue_id = ? AND role = 'owner'").bind(claim.venue_id)
 		.first<string>("user_id");
-	if (owner && owner !== claim.user_id && body.transferOwnership !== true) {
+	const transfer = owner !== null && owner !== claim.user_id;
+	if (transfer && body.transferOwnership !== true) {
 		throw apiError(409, "This venue already has an owner. Reject the claim, or approve it with “transfer ownership”.");
 	}
-	await db.batch([
-		decide("approved"),
-		db.prepare("DELETE FROM venue_managers WHERE venue_id = ? AND role = 'owner' AND user_id <> ?").bind(claim.venue_id, claim.user_id),
-		db.prepare(`INSERT INTO venue_managers (venue_id, user_id, role, created_at) VALUES (?, ?, 'owner', ?)
-			ON CONFLICT (venue_id, user_id) DO UPDATE SET role = 'owner'`).bind(claim.venue_id, claim.user_id, now),
-		db.prepare("UPDATE venues SET status = 'published', updated_at = ? WHERE id = ? AND status = 'draft'").bind(now, claim.venue_id),
-	]);
+	if (!overrideLimit && (await managedVenueCount(db, claim.user_id)) >= MAX_VENUES_PER_USER) throw apiError(409, venueLimitMessage);
+
+	// Every effect is guarded by "this decision approved the claim", so a concurrent approve/reject can't
+	// interleave. Only the owner seen above is replaced (and only when transferring); if anyone else
+	// became owner meanwhile, the owner insert hits the one-owner index and the whole batch rolls back.
+	const approvedHere = "EXISTS (SELECT 1 FROM venue_claims WHERE id = ? AND status = 'approved' AND decided_at = ? AND decided_by_user_id = ?)";
+	const guard = [claim.id, now, admin.id] as const;
+	let results: D1Result[];
+	try {
+		results = await db.batch([
+			decide("approved"),
+			...(transfer ? [db.prepare(`DELETE FROM venue_managers WHERE venue_id = ? AND role = 'owner' AND user_id = ? AND ${approvedHere}`)
+				.bind(claim.venue_id, owner, ...guard)] : []),
+			db.prepare(`INSERT INTO venue_managers (venue_id, user_id, role, created_at) SELECT ?, ?, 'owner', ? WHERE ${approvedHere}
+				ON CONFLICT (venue_id, user_id) DO UPDATE SET role = 'owner'`).bind(claim.venue_id, claim.user_id, now, ...guard),
+			// A site admin approving the claim is the venue's first publish review.
+			db.prepare(`UPDATE venues SET status = 'published', reviewed_at = ?, review_reason = NULL, changed_since_review = 0, updated_at = ?
+				WHERE id = ? AND status = 'draft' AND ${approvedHere}`).bind(now, now, claim.venue_id, ...guard),
+		]);
+	} catch {
+		throw apiError(409, "The venue's owner changed while you were deciding. Reload and try again.");
+	}
+	if (!results[0].meta.changes) throw alreadyDecided();
 	noStore(c);
 	return c.json({ ok: true, status: "approved" });
 });
@@ -124,8 +156,46 @@ adminRoutes.post("/venues/:venueId/review", async (c) => {
 	if (body.decision !== "approve" && body.decision !== "reject") throw apiError(400, "Decide approve or reject.");
 	const venue = await findVenue(db, venueId);
 	if (!venue) throw apiError(404, "That venue doesn't exist.");
-	await db.prepare("UPDATE venues SET status = ?, updated_at = ? WHERE id = ?")
-		.bind(body.decision === "approve" ? "published" : "rejected", Date.now(), venue.id).run();
+	const now = Date.now();
+	if (body.decision === "approve") {
+		await db.prepare(`UPDATE venues SET status = 'published', reviewed_at = ?, review_reason = NULL, changed_since_review = 0, updated_at = ?
+			WHERE id = ?`).bind(now, now, venue.id).run();
+	} else {
+		await db.prepare("UPDATE venues SET status = 'rejected', review_reason = NULL, updated_at = ? WHERE id = ?").bind(now, venue.id).run();
+	}
+	const updated = await findVenue(db, venue.id);
+	noStore(c);
+	return c.json({ venue: toManagedVenueDto(updated!, null) });
+});
+
+adminRoutes.post("/venues/:venueId/owner", async (c) => {
+	const admin = await requireSiteAdmin(c);
+	const db = requireDb(c);
+	const venueId = uuidParam(c.req.param("venueId"), "venue");
+	const body = await readJsonObject(c, { maxBytes: 1024 });
+	rejectUnknownKeys(body, ["email", "overrideLimit"]);
+	const email = normaliseEmail(body.email);
+	if (!email) throw apiError(400, "Enter a valid email address.");
+	const overrideLimit = parseOverride(body);
+	const venue = await findVenue(db, venueId);
+	if (!venue) throw apiError(404, "That venue doesn't exist.");
+	const target = await db.prepare("SELECT id FROM users WHERE email = ?").bind(email).first<string>("id");
+	if (!target) throw apiError(404, "No account uses that email. Ask them to sign in once first.");
+	const current = await db.prepare("SELECT role FROM venue_managers WHERE venue_id = ? AND user_id = ?").bind(venue.id, target).first<string>("role");
+	if (current === "owner") throw apiError(409, "That account already owns this venue.");
+	if (!current && !overrideLimit && (await managedVenueCount(db, target)) >= MAX_VENUES_PER_USER) throw apiError(409, venueLimitMessage);
+	const now = Date.now();
+	await db.batch([
+		db.prepare("DELETE FROM venue_managers WHERE venue_id = ? AND role = 'owner'").bind(venue.id),
+		db.prepare(`INSERT INTO venue_managers (venue_id, user_id, role, created_at) VALUES (?, ?, 'owner', ?)
+			ON CONFLICT (venue_id, user_id) DO UPDATE SET role = 'owner'`).bind(venue.id, target, now),
+		// Recorded like a claim, so the venue's history shows who assigned it.
+		db.prepare(`INSERT INTO venue_claims (id, venue_id, user_id, method, status, created_at, decided_at, decided_by_user_id)
+			VALUES (?, ?, ?, 'admin_assigned', 'approved', ?, ?, ?)`).bind(crypto.randomUUID(), venue.id, target, now, now, admin.id),
+		db.prepare(`UPDATE venue_claims SET status = 'approved', decided_at = ?, decided_by_user_id = ?
+			WHERE venue_id = ? AND user_id = ? AND status = 'pending'`).bind(now, admin.id, venue.id, target),
+		db.prepare("UPDATE venues SET updated_at = ? WHERE id = ?").bind(now, venue.id),
+	]);
 	const updated = await findVenue(db, venue.id);
 	noStore(c);
 	return c.json({ venue: toManagedVenueDto(updated!, null) });

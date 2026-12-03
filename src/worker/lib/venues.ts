@@ -11,8 +11,9 @@ import { isVenueSourceKey } from "../../shared/venue-key.ts";
 import {
 	isVenueCategory, profileCapacity, venueCategoryLabel, VENUE_ADDRESS_MAX, VENUE_CAPACITY_MAX,
 	VENUE_DESCRIPTION_MAX, VENUE_NAME_MAX, VENUE_PHONE_MAX, VENUE_PRICE_MAX_PENCE, VENUE_WEBSITE_MAX,
-	type ListingStatus, type ManagedVenueDto, type VenueProfileAugment, type VenueStatus,
+	type ListingStatus, type ManagedVenueDto, type VenueProfileAugment, type VenueReviewReason, type VenueStatus,
 } from "../../shared/venue-profile.ts";
+import { websiteRegistrableDomain } from "../../shared/venue-domain.ts";
 import type { SearchIntent, VenueType } from "../../shared/search-intent.ts";
 import type { AppEnv } from "../types.ts";
 import type { CachedVenue } from "../venue-cache.ts";
@@ -31,6 +32,7 @@ export interface VenueRow {
 	lon: number;
 	address: string | null;
 	website: string | null;
+	website_domain: string | null;
 	phone: string | null;
 	venue_type: VenueType;
 	category: string;
@@ -41,6 +43,9 @@ export interface VenueRow {
 	price_per_head_max_pence: number | null;
 	private_hire: number;
 	status: VenueStatus;
+	review_reason: VenueReviewReason | null;
+	reviewed_at: number | null;
+	changed_since_review: number;
 	listing_status: ListingStatus;
 	listing_active_until: number | null;
 	created_by_user_id: string | null;
@@ -50,9 +55,9 @@ export interface VenueRow {
 
 /** Every column of `venues`, for `SELECT ${VENUE_COLUMNS} FROM venues v`. */
 export const VENUE_COLUMNS = [
-	"id", "source_key", "geoapify_place_id", "name", "lat", "lon", "address", "website", "phone", "venue_type", "category",
+	"id", "source_key", "geoapify_place_id", "name", "lat", "lon", "address", "website", "website_domain", "phone", "venue_type", "category",
 	"description", "capacity_seated", "capacity_standing", "price_per_head_min_pence", "price_per_head_max_pence",
-	"private_hire", "status", "listing_status", "listing_active_until", "created_by_user_id", "created_at", "updated_at",
+	"private_hire", "status", "review_reason", "reviewed_at", "changed_since_review", "listing_status", "listing_active_until", "created_by_user_id", "created_at", "updated_at",
 ].map((column) => `v.${column}`).join(", ");
 
 /* ----- Listing entitlement: the ONE place that decides whether a profile is public ----- */
@@ -98,6 +103,7 @@ export function toManagedVenueDto(row: VenueRow, role: "owner" | "manager" | nul
 		privateHire: row.private_hire === 1,
 		status: row.status,
 		listing: { status: row.listing_status, activeUntil: row.listing_active_until, live: isVenueLive(row, now) },
+		review: { reason: row.review_reason, reviewedAt: row.reviewed_at, changedSinceReview: row.changed_since_review === 1 },
 		role,
 		createdAt: row.created_at,
 		updatedAt: row.updated_at,
@@ -139,15 +145,20 @@ export const MAX_PENDING_CLAIMS_PER_USER = 5;
 export const MAX_VENUES_PER_USER = 20;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** Counts one claim/create request for the user today; throws 429 above the limit. */
-export async function bumpVenueRequestLimit(db: D1Database, userId: string): Promise<void> {
+export const MAX_PLACE_LOOKUPS_PER_DAY = 50;
+
+/**
+ * Counts one claim/create request (or, with kind "lookup", one claim-page place lookup) for the user
+ * today; throws 429 above the limit.
+ */
+export async function bumpVenueRequestLimit(db: D1Database, userId: string, kind: "request" | "lookup" = "request"): Promise<void> {
 	const day = Math.floor(Date.now() / DAY_MS) * DAY_MS;
 	const count = await db.prepare(`
 		INSERT INTO auth_rate_limits (key, window_start, count) VALUES (?, ?, 1)
 		ON CONFLICT (key, window_start) DO UPDATE SET count = count + 1
 		RETURNING count
-	`).bind(`venue-req:${await hashToken(userId)}`, day).first<number>("count");
-	if ((count ?? 1) > MAX_VENUE_REQUESTS_PER_DAY) {
+	`).bind(`${kind === "lookup" ? "venue-lookup" : "venue-req"}:${await hashToken(userId)}`, day).first<number>("count");
+	if ((count ?? 1) > (kind === "lookup" ? MAX_PLACE_LOOKUPS_PER_DAY : MAX_VENUE_REQUESTS_PER_DAY)) {
 		throw apiError(429, "That's a lot of venue requests for one day. Please try again tomorrow.");
 	}
 }
@@ -214,6 +225,7 @@ export function profileUpdate(body: Record<string, unknown>, current: VenueRow) 
 		name: has("name") ? requiredText(body.name, "Venue name", { max: VENUE_NAME_MAX }) : current.name,
 		address: has("address") ? optionalText(body.address, "Address", { max: VENUE_ADDRESS_MAX }) : current.address,
 		website: has("website") ? normaliseWebsite(body.website) : current.website,
+		website_domain: current.website_domain,
 		phone: has("phone") ? normalisePhone(body.phone) : current.phone,
 		venue_type: venueType,
 		category,
@@ -234,6 +246,7 @@ export function profileUpdate(body: Record<string, unknown>, current: VenueRow) 
 		if (typeof body.privateHire !== "boolean") throw apiError(400, "Private hire must be true or false.");
 		next.private_hire = body.privateHire ? 1 : 0;
 	}
+	next.website_domain = websiteRegistrableDomain(next.website) ?? null;
 	if (next.price_per_head_min_pence !== null && next.price_per_head_max_pence !== null &&
 		next.price_per_head_min_pence > next.price_per_head_max_pence) {
 		throw apiError(400, "The minimum price per head can't be more than the maximum.");
@@ -270,14 +283,17 @@ export const MAX_INJECTED_PER_TYPE = 5;
 /** Live profiles inside the search circle's bounding box. */
 export async function loadLiveProfilesNear(db: D1Database, latitude: number, longitude: number, radiusKm: number): Promise<LiveVenueProfile[]> {
 	const latDelta = radiusKm / 111;
-	const lonDelta = radiusKm / (111 * Math.max(Math.cos(latitude * Math.PI / 180), 0.01));
+	const lonScale = Math.max(Math.cos(latitude * Math.PI / 180), 0.01);
+	const lonDelta = radiusKm / (111 * lonScale);
 	const { results } = await db.prepare(`
 		SELECT v.id, v.source_key, v.name, v.lat, v.lon, v.address, v.website, v.phone, v.venue_type, v.category, v.description,
 			v.capacity_seated, v.capacity_standing, v.price_per_head_min_pence, v.price_per_head_max_pence, v.private_hire
 		FROM venues v
 		WHERE ${liveVenueSql("v")} AND v.lat BETWEEN ? AND ? AND v.lon BETWEEN ? AND ?
-		ORDER BY v.id LIMIT ?
-	`).bind(latitude - latDelta, latitude + latDelta, longitude - lonDelta, longitude + lonDelta, MAX_LIVE_PROFILES_PER_SEARCH)
+		-- Nearest first (equirectangular approximation: good enough to pick the closest few hundred).
+		ORDER BY (v.lat - ?) * (v.lat - ?) + ((v.lon - ?) * ?) * ((v.lon - ?) * ?), v.id LIMIT ?
+	`).bind(latitude - latDelta, latitude + latDelta, longitude - lonDelta, longitude + lonDelta,
+		latitude, latitude, longitude, lonScale, longitude, lonScale, MAX_LIVE_PROFILES_PER_SEARCH)
 		.all<LiveVenueProfile>();
 	return results;
 }
@@ -434,14 +450,54 @@ export async function withVenueProfiles<T extends CachedVenue>(
 	}
 }
 
+/**
+ * Shared searches: re-applies CURRENT live profiles to stored results (whose profile fields were
+ * stripped on save, src/shared/venue-profile.ts stripProfileFields). Matches by sourceKey, or by the
+ * "venue:<uuid>" id of an injected venue. Only augments: nothing is dropped or injected. Best effort.
+ */
+export async function applyLiveProfiles<T extends CachedVenue>(
+	db: D1Database,
+	results: Record<VenueType, T[]>,
+): Promise<Record<VenueType, SearchVenue[]>> {
+	const all = venueTypes.flatMap((type) => results[type] ?? []) as SearchVenue[];
+	const sourceKeys = [...new Set(all.map((venue) => venue.sourceKey).filter((key): key is string => isVenueSourceKey(key)))].slice(0, 300);
+	const venueIds = [...new Set(all.map((venue) => /^venue:([\da-f-]{36})$/.exec(venue.id)?.[1]).filter((id): id is string => !!id))].slice(0, 300);
+	if (sourceKeys.length === 0 && venueIds.length === 0) return results;
+	try {
+		const placeholders = (count: number) => (count ? Array(count).fill("?").join(", ") : "NULL");
+		const { results: profiles } = await db.prepare(`
+			SELECT v.id, v.source_key, v.name, v.lat, v.lon, v.address, v.website, v.phone, v.venue_type, v.category, v.description,
+				v.capacity_seated, v.capacity_standing, v.price_per_head_min_pence, v.price_per_head_max_pence, v.private_hire
+			FROM venues v
+			WHERE ${liveVenueSql("v")} AND (v.source_key IN (${placeholders(sourceKeys.length)}) OR v.id IN (${placeholders(venueIds.length)}))
+		`).bind(...sourceKeys, ...venueIds).all<LiveVenueProfile>();
+		if (profiles.length === 0) return results;
+		const bySourceKey = new Map(profiles.filter((profile) => profile.source_key).map((profile) => [profile.source_key!, profile]));
+		const byId = new Map(profiles.map((profile) => [profile.id, profile]));
+		const merged = {} as Record<VenueType, SearchVenue[]>;
+		for (const type of venueTypes) {
+			merged[type] = ((results[type] ?? []) as SearchVenue[]).map((venue) => {
+				const profile = (venue.sourceKey && bySourceKey.get(venue.sourceKey)) || byId.get(venue.id.replace(/^venue:/, ""));
+				return profile ? { ...venue, ...profileAugment(profile) } : venue;
+			});
+		}
+		return merged;
+	} catch (error) {
+		console.error("venues: snapshot profile merge failed", error instanceof Error ? error.message : "");
+		return results;
+	}
+}
+
 /* ----- Account deletion ----- */
 
 /**
  * What deleting an account means for its venues. `blocker` is a 409 message (an owned venue with a
  * paid listing still running — billing should cancel it first); `statements` run in the deletion
- * batch: venues the account created that were never published and that nobody else manages are
- * deleted. Other venues stay; the manager rows and claims cascade, so a published venue can be
- * claimed again.
+ * batch BEFORE the users row is deleted:
+ * - venues the account created that were never approved and that nobody else manages are deleted;
+ * - other venues it owns become ownerless: back to pending_review (reason 'orphaned') and a comped
+ *   listing is dropped, until a site admin assigns a new owner (POST /api/admin/venues/:id/owner).
+ * Manager rows and claims cascade with the account.
  */
 export async function venueAccountDeletion(db: D1Database, userId: string): Promise<{ blocker?: string; statements: D1PreparedStatement[] }> {
 	const paid = await db.prepare(`
@@ -459,9 +515,16 @@ export async function venueAccountDeletion(db: D1Database, userId: string): Prom
 	return {
 		statements: [
 			db.prepare(`
-				DELETE FROM venues WHERE created_by_user_id = ? AND status <> 'published'
+				DELETE FROM venues WHERE created_by_user_id = ? AND reviewed_at IS NULL
 				AND NOT EXISTS (SELECT 1 FROM venue_managers m WHERE m.venue_id = venues.id AND m.user_id <> ?)
 			`).bind(userId, userId),
+			db.prepare(`
+				UPDATE venues SET status = CASE WHEN status = 'rejected' THEN status ELSE 'pending_review' END,
+					review_reason = CASE WHEN status = 'rejected' THEN review_reason ELSE 'orphaned' END,
+					listing_status = CASE WHEN listing_status = 'comped' THEN 'inactive' ELSE listing_status END,
+					updated_at = ?
+				WHERE id IN (SELECT venue_id FROM venue_managers WHERE user_id = ? AND role = 'owner')
+			`).bind(Date.now(), userId),
 		],
 	};
 }

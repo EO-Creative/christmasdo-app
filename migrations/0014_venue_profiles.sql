@@ -6,6 +6,11 @@
 -- the listing is paid up or comped (ONE definition: src/worker/lib/venues.ts liveVenueSql()/isVenueLive()).
 -- Billing only ever writes listing_status / listing_active_until (+ its own tables).
 --
+-- First publish review: a venue is published only by a site admin (never automatically). An email-domain
+-- match makes the claimant the owner at once, but the venue waits in pending_review. Changing the name
+-- or website of a published venue sends it back to pending_review; other edits stay live and set
+-- changed_since_review so admins can see them.
+--
 -- Additive: new tables only.
 
 CREATE TABLE venues (
@@ -22,6 +27,9 @@ CREATE TABLE venues (
 	lon REAL NOT NULL CHECK (lon BETWEEN -180 AND 180),
 	address TEXT CHECK (address IS NULL OR length(address) BETWEEN 1 AND 300),
 	website TEXT CHECK (website IS NULL OR length(website) BETWEEN 1 AND 300),
+	-- The website's registrable domain (Public Suffix List, lib/venue-domain), written by the Worker with
+	-- the website. Used to refuse automatic claim approval when several venues share a domain.
+	website_domain TEXT CHECK (website_domain IS NULL OR length(website_domain) BETWEEN 3 AND 253),
 	phone TEXT CHECK (phone IS NULL OR length(phone) BETWEEN 1 AND 40),
 	venue_type TEXT NOT NULL CHECK (venue_type IN ('activities', 'food', 'drinks')),
 	-- A Geoapify-style category key, e.g. "catering.pub" (see src/shared/venue-profile.ts).
@@ -32,9 +40,16 @@ CREATE TABLE venues (
 	price_per_head_min_pence INTEGER CHECK (price_per_head_min_pence IS NULL OR price_per_head_min_pence BETWEEN 0 AND 100000000),
 	price_per_head_max_pence INTEGER CHECK (price_per_head_max_pence IS NULL OR price_per_head_max_pence BETWEEN 0 AND 100000000),
 	private_hire INTEGER NOT NULL DEFAULT 0 CHECK (private_hire IN (0, 1)),
-	-- draft: a placeholder for a map venue with no approved owner yet · pending_review: a new venue (or a
-	-- resubmitted rejected one) waiting for a site admin · published · rejected.
+	-- draft: a placeholder for a map venue with no owner yet · pending_review: waiting for a site admin
+	-- (review_reason says why) · published (approved by a site admin) · rejected.
 	status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'pending_review', 'published', 'rejected')),
+	-- Why the venue is in the review queue: a new venue, an owner approved by email domain, a changed name
+	-- or website, a resubmission after rejection, or an owner who deleted their account.
+	review_reason TEXT CHECK (review_reason IS NULL OR review_reason IN ('new_venue', 'domain_match', 'changed', 'resubmitted', 'orphaned')),
+	-- When a site admin last approved the venue (NULL: never published).
+	reviewed_at INTEGER,
+	-- 1 when a manager edited the profile after the last approval (cleared by the next approval).
+	changed_since_review INTEGER NOT NULL DEFAULT 0 CHECK (changed_since_review IN (0, 1)),
 	-- Written by billing (and the admin "comp" toggle) only.
 	listing_status TEXT NOT NULL DEFAULT 'inactive' CHECK (listing_status IN ('inactive', 'active', 'comped')),
 	listing_active_until INTEGER,
@@ -46,6 +61,7 @@ CREATE TABLE venues (
 
 CREATE INDEX venues_live_by_location ON venues(lat, lon) WHERE status = 'published' AND listing_status <> 'inactive';
 CREATE INDEX venues_by_status ON venues(status, created_at);
+CREATE INDEX venues_by_website_domain ON venues(website_domain) WHERE website_domain IS NOT NULL;
 
 -- Who may edit a venue. Exactly one owner per venue; 'manager' is reserved for invited editors (later).
 -- Deleting the account removes the row (the venue stays and can be claimed again).
@@ -67,7 +83,8 @@ CREATE TABLE venue_claims (
 	venue_id TEXT NOT NULL REFERENCES venues(id) ON DELETE CASCADE,
 	user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	-- email_domain: auto-approved because the account's email domain matches the venue website.
-	method TEXT NOT NULL CHECK (method IN ('email_domain', 'manual')),
+	-- admin_assigned: a site admin made this account the owner directly (POST /api/admin/venues/:id/owner).
+	method TEXT NOT NULL CHECK (method IN ('email_domain', 'manual', 'admin_assigned')),
 	status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected')),
 	-- What the claimant tells the reviewer (role, how to verify). Shown to site admins only.
 	note TEXT CHECK (note IS NULL OR length(note) BETWEEN 1 AND 500),

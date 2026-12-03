@@ -21,6 +21,10 @@ export interface BusinessMe {
 
 export const fetchBusinessMe = () => requestJson<BusinessMe>("/api/business/me", jsonInit("GET"));
 
+export const lookupPlace = (placeId: string, sourceKey: string) =>
+	requestJson<{ place: { name: string; address: string | null; sourceKey: string } }>(
+		`/api/business/places/${encodeURIComponent(placeId)}?sourceKey=${encodeURIComponent(sourceKey)}`, jsonInit("GET"));
+
 export const claimVenue = (body: { sourceKey: string; placeId: string; note?: string }) =>
 	requestJson<{ claim: VenueClaimDto; venue: ManagedVenueDto | null }>("/api/business/claims", jsonInit("POST", body));
 
@@ -75,8 +79,14 @@ export interface RoleAuditEntry {
 export const fetchAdminQueue = () => requestJson<AdminQueue>("/api/admin/queue", jsonInit("GET"));
 export const fetchAdminVenues = (q: string) =>
 	requestJson<{ venues: { ownerEmail: string | null; venue: ManagedVenueDto }[] }>(`/api/admin/venues?q=${encodeURIComponent(q)}`, jsonInit("GET"));
-export const decideClaim = (claimId: string, decision: "approve" | "reject", transferOwnership = false) =>
-	requestJson(`/api/admin/claims/${claimId}/decision`, jsonInit("POST", { decision, ...(transferOwnership ? { transferOwnership } : {}) }));
+export const decideClaim = (claimId: string, decision: "approve" | "reject", options: { transferOwnership?: boolean; overrideLimit?: boolean } = {}) =>
+	requestJson(`/api/admin/claims/${claimId}/decision`, jsonInit("POST", {
+		decision,
+		...(options.transferOwnership ? { transferOwnership: true } : {}),
+		...(options.overrideLimit ? { overrideLimit: true } : {}),
+	}));
+export const assignVenueOwner = (venueId: string, email: string, overrideLimit = false) =>
+	requestJson<{ venue: ManagedVenueDto }>(`/api/admin/venues/${venueId}/owner`, jsonInit("POST", { email, ...(overrideLimit ? { overrideLimit } : {}) }));
 export const reviewVenue = (venueId: string, decision: "approve" | "reject") =>
 	requestJson<{ venue: ManagedVenueDto }>(`/api/admin/venues/${venueId}/review`, jsonInit("POST", { decision }));
 export const compVenue = (venueId: string, comped: boolean) =>

@@ -11,21 +11,22 @@ import type { Venue } from "./types";
 import "./venue-profile.css";
 
 export function VenueProfileDetails({ venue }: { venue: Venue }) {
-	if (!venue.verified) return null;
-	const capacity = [
-		venue.capacitySeated ? `${venue.capacitySeated} seated` : "",
-		venue.capacityStanding ? `${venue.capacityStanding} standing` : "",
-	].filter(Boolean).join(" · ");
+	if (venue.verified !== true) return null;
+	const count = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+	const seated = count(venue.capacitySeated);
+	const standing = count(venue.capacityStanding);
+	const capacity = [seated ? `${seated} seated` : "", standing ? `${standing} standing` : ""].filter(Boolean).join(" · ");
+	const description = typeof venue.description === "string" ? venue.description : "";
 	const price = formatPricePerHead(venue.pricePerHead);
 	return (
 		<div className="venue-profile">
 			<span className="pill pill-primary venue-profile-badge"><span aria-hidden="true">✓ </span>Verified venue</span>
-			{venue.description && <p className="venue-profile-description">{venue.description}</p>}
-			{(capacity || price || venue.privateHire) && (
+			{description && <p className="venue-profile-description">{description}</p>}
+			{(capacity || price || venue.privateHire === true) && (
 				<ul className="venue-profile-facts">
 					{capacity && <li>Capacity: {capacity}</li>}
 					{price && <li>{price}</li>}
-					{venue.privateHire && <li>Private hire available</li>}
+					{venue.privateHire === true && <li>Private hire available</li>}
 				</ul>
 			)}
 		</div>

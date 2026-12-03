@@ -4,6 +4,8 @@ import type { VenueType } from "../../shared/search-intent.ts";
 import type { AppEnv } from "../types.ts";
 import { venueTypes, type NormalizedVenue } from "../lib/geoapify.ts";
 import { isValidVenue, readSearch, snapshotHasVenue, validateSnapshot } from "../lib/search-snapshot.ts";
+import { applyLiveProfiles } from "../lib/venues.ts";
+import { stripProfileFields } from "../../shared/venue-profile.ts";
 import { getSessionUser } from "../lib/auth.ts";
 import { requireMember, resolveMember } from "../lib/party-auth.ts";
 import { isRecord, isValidShareId, isValidUuid } from "../lib/validation.ts";
@@ -124,7 +126,8 @@ searchRoutes.get("/:id", async (c) => {
 		return c.json({
 			id,
 			createdAt: search.createdAt,
-			snapshot: search.snapshot,
+			// Live venue business profiles, applied now (stored snapshots never carry them).
+			snapshot: { ...search.snapshot, results: await applyLiveProfiles(c.env.DB, search.snapshot.results) },
 			shortlist,
 		});
 	} catch {
@@ -155,6 +158,7 @@ searchRoutes.post("/:id/shortlist", async (c) => {
 				return c.json({ error: "The map venue is invalid." }, 400);
 			}
 			for (const entry of body.entries as { type: VenueType; venue: NormalizedVenue }[]) {
+				entry.venue = stripProfileFields(entry.venue); // never store client-claimed profile data
 				const path = `$.results.${entry.type}`;
 				await c.env.DB.prepare(`
 					UPDATE searches SET search_json = json_insert(search_json, ? || '[#]', json(?))

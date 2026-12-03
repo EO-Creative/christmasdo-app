@@ -7,10 +7,10 @@ import { errorMessage } from "../lib/api";
 import { formatTimestamp } from "../lib/format";
 import { useDocumentTitle } from "../lib/hooks";
 import {
-	compVenue, decideClaim, fetchAdminQueue, fetchAdminVenues, fetchBusinessMe, fetchSiteAdmins, grantSiteAdmin, reviewVenue,
+	assignVenueOwner, compVenue, decideClaim, fetchAdminQueue, fetchAdminVenues, fetchBusinessMe, fetchSiteAdmins, grantSiteAdmin, reviewVenue,
 	revokeSiteAdmin, type AdminQueue, type ManagedVenueDto, type RoleAuditEntry, type SiteAdmin,
 } from "./business-api";
-import { venueStatusLabel, venueStatusPillClass } from "./venue-labels";
+import { claimMethodLabel, reviewReasonLabel, venueStatusLabel, venueStatusPillClass } from "./venue-labels";
 import "./business.css";
 
 /** `/business/admin` — site admins: claim and new-venue review, listing comps, site admin roles. */
@@ -74,6 +74,7 @@ function ReviewQueue() {
 	const [error, setError] = useState("");
 	const [status, setStatus] = useState("");
 	const [transfer, setTransfer] = useState<Record<string, boolean>>({});
+	const [override, setOverride] = useState<Record<string, boolean>>({});
 
 	const load = useCallback(() => {
 		fetchAdminQueue().then(setQueue).catch((caught) => setError(errorMessage(caught, "Could not load the queue.")));
@@ -110,6 +111,7 @@ function ReviewQueue() {
 									<strong className="business-break">{claim.claimant.email}</strong>
 									{claim.claimant.displayName ? ` (${claim.claimant.displayName})` : ""} · {formatTimestamp(claim.createdAt)}
 								</p>
+								<p className="business-muted">Why it’s here: {claimMethodLabel[claim.method as keyof typeof claimMethodLabel] ?? claim.method}</p>
 								{claim.note && <p className="business-note">“{claim.note}”</p>}
 								{claim.venueHasOwner && (
 									<label className="business-checkbox">
@@ -121,8 +123,16 @@ function ReviewQueue() {
 										<span>Already has an owner: transfer ownership to this claimant</span>
 									</label>
 								)}
+								<label className="business-checkbox">
+									<input
+										type="checkbox"
+										checked={override[claim.id] ?? false}
+										onChange={(event) => setOverride({ ...override, [claim.id]: event.target.checked })}
+									/>
+									<span>Allow more than the usual venue limit for this account</span>
+								</label>
 								<div className="cluster">
-									<button type="button" className="btn btn-primary btn-sm" onClick={() => act(() => decideClaim(claim.id, "approve", transfer[claim.id]), "Claim approved.")}>Approve</button>
+									<button type="button" className="btn btn-primary btn-sm" onClick={() => act(() => decideClaim(claim.id, "approve", { transferOwnership: transfer[claim.id], overrideLimit: override[claim.id] }), "Claim approved.")}>Approve</button>
 									<button type="button" className="btn btn-danger btn-sm" onClick={() => act(() => decideClaim(claim.id, "reject"), "Claim rejected.")}>Reject</button>
 								</div>
 							</li>
@@ -132,11 +142,13 @@ function ReviewQueue() {
 			)}
 			{queue && queue.venues.length > 0 && (
 				<>
-					<h3>New venues</h3>
+					<h3>Venues to review</h3>
 					<ul className="business-admin-list">
 						{queue.venues.map(({ venue, creatorEmail }) => (
 							<li key={venue.id} className="business-admin-item">
 								<VenueSummary venue={venue} />
+								<p className="business-muted">Why it’s here: {venue.review.reason ? reviewReasonLabel[venue.review.reason] : "Waiting for review"}
+									{venue.review.reviewedAt ? ` · last approved ${formatTimestamp(venue.review.reviewedAt)}` : " · never published"}</p>
 								{venue.description && <p className="business-note">{venue.description}</p>}
 								<p className="business-muted">
 									Added by <span className="business-break">{creatorEmail ?? "a deleted account"}</span> ·{" "}
@@ -195,7 +207,9 @@ function VenueSearch() {
 						<p className="business-muted">
 							Owner: <span className="business-break">{ownerEmail ?? "none"}</span> · Listing: {venue.listing.status}
 							{venue.listing.live ? " (live in search)" : ""}
+							{venue.review.changedSinceReview ? ` · edited since last review (${formatTimestamp(venue.updatedAt)})` : ""}
 						</p>
+						<AssignOwner venue={venue} onAssigned={() => search(query.trim())} />
 						<label className="business-checkbox">
 							<input type="checkbox" checked={venue.listing.status === "comped"} onChange={() => toggleComp(venue)} />
 							<span>Comp listing (free)</span>
@@ -204,6 +218,42 @@ function VenueSearch() {
 				))}
 			</ul>
 		</section>
+	);
+}
+
+function AssignOwner({ venue, onAssigned }: { venue: ManagedVenueDto; onAssigned: () => void }) {
+	const id = useId();
+	const [email, setEmail] = useState("");
+	const [overrideLimit, setOverrideLimit] = useState(false);
+	const [message, setMessage] = useState("");
+	const submit = async (event: FormEvent) => {
+		event.preventDefault();
+		setMessage("");
+		try {
+			await assignVenueOwner(venue.id, email.trim(), overrideLimit);
+			setEmail("");
+			setMessage("Owner assigned.");
+			onAssigned();
+		} catch (caught) {
+			setMessage(errorMessage(caught, "Could not assign that owner."));
+		}
+	};
+	return (
+		<details>
+			<summary>Assign an owner</summary>
+			<form className="stack" onSubmit={submit}>
+				<label htmlFor={`${id}-owner`} className="field-hint">Email of an existing account (replaces the current owner)</label>
+				<div className="business-locate">
+					<input id={`${id}-owner`} className="input" type="email" required value={email} onChange={(event) => setEmail(event.target.value)} />
+					<button type="submit" className="btn btn-secondary btn-sm">Assign</button>
+				</div>
+				<label className="business-checkbox">
+					<input type="checkbox" checked={overrideLimit} onChange={(event) => setOverrideLimit(event.target.checked)} />
+					<span>Allow more than the usual venue limit</span>
+				</label>
+				<p role="status" aria-live="polite" className="business-saved">{message}</p>
+			</form>
+		</details>
 	);
 }
 

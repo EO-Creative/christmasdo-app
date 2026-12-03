@@ -1,26 +1,17 @@
 /**
- * Email-domain verification for venue claims.
+ * Email-domain verification for venue claims (Worker only: it bundles the Public Suffix List).
  *
- * A claim is approved automatically when the claimant's email address is at the venue website's
- * registrable domain ("owner@thekingsarms.co.uk" for https://www.thekingsarms.co.uk/menu). Free webmail
- * providers and shared website platforms (Facebook pages, Wix sites, …) never match, and lookalikes such
- * as "kingsarms.co.uk.evil.com" compare by their real registrable domain (evil.com), so they don't either.
+ * A claimant's email address "matches" a venue when both have the same *registrable domain* under the
+ * Public Suffix List (the `tldts` package, ICANN and private sections): "owner@mail.kingsarms.co.uk"
+ * matches https://www.kingsarms.co.uk/menu. Because private suffixes count, "kingsarms.wixsite.com" and
+ * "evil.uk.com" are registrable domains of their own, so a wixsite.com or uk.com address never matches
+ * someone else's site, and lookalikes such as "kingsarms.co.uk.evil.com" resolve to evil.com.
  *
- * The public-suffix handling is deliberately small (common multi-label suffixes, mostly UK/Commonwealth).
- * An unknown suffix errs towards a *longer* registrable domain, which only makes matches rarer, never
- * looser — everything else goes to manual review.
+ * It fails closed: when either side has no registrable domain (IP addresses, bare suffixes, unknown
+ * names) there is no match. Free webmail and shared website platforms never match. A match only makes
+ * the claimant the owner; publishing still needs a site admin (routes/business.ts).
  */
-
-/** Two-label public suffixes: the registrable domain is the label before them plus the suffix. */
-const multiLabelSuffixes = new Set([
-	"co.uk", "org.uk", "me.uk", "ltd.uk", "plc.uk", "net.uk", "sch.uk", "ac.uk", "gov.uk", "nhs.uk", "police.uk", "mod.uk",
-	"com.au", "net.au", "org.au", "edu.au", "gov.au", "asn.au", "id.au",
-	"co.nz", "org.nz", "net.nz", "ac.nz", "govt.nz",
-	"co.za", "org.za", "web.za", "co.in", "net.in", "org.in", "firm.in",
-	"com.sg", "com.hk", "com.my", "com.br", "com.mx", "com.ar", "com.tr", "com.cn", "com.tw",
-	"co.jp", "ne.jp", "or.jp", "co.kr", "co.il", "co.ke", "com.ng", "com.ph",
-	"gov.ie", "gov.im", "co.im", "org.im", "gov.je", "co.je", "org.je", "gov.gg", "co.gg", "org.gg",
-]);
+import { parse } from "tldts";
 
 /**
  * Free/consumer email providers: anyone can get an address there, so it proves nothing about a venue.
@@ -65,14 +56,17 @@ export function normaliseHostname(value: string): string | undefined {
 	return host;
 }
 
-/** "www.kings-arms.co.uk" → "kings-arms.co.uk"; "mail.example.com" → "example.com". */
+/**
+ * The registrable domain under the Public Suffix List (ICANN + private sections):
+ * "www.kingsarms.co.uk" → "kingsarms.co.uk", "evil.uk.com" → "evil.uk.com", "kingsarms.wixsite.com" →
+ * itself. Undefined (fail closed) for IPs, public suffixes themselves and names under no known suffix.
+ */
 export function registrableDomain(hostname: string): string | undefined {
 	const host = normaliseHostname(hostname);
 	if (!host) return undefined;
-	const labels = host.split(".");
-	const lastTwo = labels.slice(-2).join(".");
-	if (multiLabelSuffixes.has(lastTwo)) return labels.length >= 3 ? labels.slice(-3).join(".") : undefined;
-	return lastTwo;
+	const parsed = parse(host, { allowPrivateDomains: true, extractHostname: false });
+	if (parsed.isIp || !parsed.domain || !parsed.publicSuffix || (!parsed.isIcann && !parsed.isPrivate)) return undefined;
+	return parsed.domain;
 }
 
 /**

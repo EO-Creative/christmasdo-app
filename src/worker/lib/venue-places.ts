@@ -3,7 +3,8 @@
  * copy of a search result (its name, website…): the server re-reads the place by its place_id and
  * checks that it really is the claimed source key. Enrichment can reuse {@link fetchPlaceDetails}.
  */
-import { venueTypes as allVenueTypes } from "./geoapify.ts";
+import { categoriesByType, venueTypes as allVenueTypes } from "./geoapify.ts";
+import { websiteRegistrableDomain } from "../../shared/venue-domain.ts";
 import { isGeoapifyPlaceId, venueSourceKey } from "../../shared/venue-key.ts";
 import { venueCategoryOptions } from "../../shared/venue-profile.ts";
 import type { VenueType } from "../../shared/search-intent.ts";
@@ -65,6 +66,32 @@ export async function fetchPlaceDetails(apiKey: string, placeId: string): Promis
 	const feature = data.features.find((item) => isRecord(item) && isRecord(item.properties) && item.properties.feature_type === "details")
 		?? data.features[0];
 	return placeDetailsFromProperties(isRecord(feature) ? feature.properties : undefined, placeId);
+}
+
+/** How far around a claimed place to look for other venues using the same website domain. */
+export const SHARED_DOMAIN_RADIUS_M = 5000;
+
+/**
+ * True when another map place near `details` (any venue category, within {@link SHARED_DOMAIN_RADIUS_M})
+ * has a website at `domain` — a chain or group site, which proves nothing about one venue. Throws on
+ * provider failure (callers fail closed).
+ */
+export async function nearbyPlaceSharesDomain(apiKey: string, details: PlaceDetails, domain: string): Promise<boolean> {
+	const params = new URLSearchParams({
+		apiKey,
+		categories: [...new Set(Object.values(categoriesByType).flat().map((category) => category.split(".").slice(0, 2).join(".")))].join(","),
+		filter: `circle:${details.lon},${details.lat},${SHARED_DOMAIN_RADIUS_M}`,
+		limit: "200",
+		lang: "en",
+	});
+	const response = await fetch(`https://api.geoapify.com/v2/places?${params}`, { signal: AbortSignal.timeout(10000) });
+	if (!response.ok) throw new Error("Places unavailable");
+	const data: unknown = await response.json();
+	if (!isRecord(data) || !Array.isArray(data.features)) throw new Error("Places invalid");
+	return data.features.some((feature) => {
+		const place = placeDetailsFromProperties(isRecord(feature) ? feature.properties : undefined, "");
+		return place !== undefined && place.sourceKey !== details.sourceKey && websiteRegistrableDomain(place.website) === domain;
+	});
 }
 
 /** The venue type and category a map place most likely has (defaults: drinks / pub). */
