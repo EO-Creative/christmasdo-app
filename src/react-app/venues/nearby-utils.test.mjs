@@ -12,6 +12,13 @@ test("anchorFromVenue uses the venue's name, id and coordinates", () => {
 	assert.equal(anchorFromVenue({ id: "x", lat: 1, lon: 2, tags: { name: "y".repeat(300) } }).name.length, 200);
 });
 
+test("anchors from provider names with control characters still pass server validation", () => {
+	assert.deepEqual(anchorFromVenue({ id: "pub-1", lat: 1, lon: 2, tags: { name: "The\nCrown\u0007" } }),
+		{ name: "The Crown", venueId: "pub-1", lat: 1, lon: 2 });
+	assert.deepEqual(anchorFromVenue({ id: "bad\nid", lat: 1, lon: 2, tags: { name: "Pub" } }), { name: "Pub", lat: 1, lon: 2 });
+	assert.equal(anchorFromVenue({ id: "x", lat: 1, lon: 2, tags: { name: "\n\t" } }), undefined);
+});
+
 test("typesAround selects every type but the anchor's own", () => {
 	assert.deepEqual(typesAround("drinks", ["drinks"]), ["activities", "food"]);
 	assert.deepEqual(typesAround("activities", []), ["food", "drinks"]);

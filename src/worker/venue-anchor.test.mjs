@@ -5,7 +5,7 @@ import app from "./index.ts";
 import { validateSnapshot } from "./lib/search-snapshot.ts";
 import { venueCacheKey } from "./venue-cache.ts";
 import { createTestD1 } from "./test-support/sqlite-d1.mjs";
-import { formatRadius, isRadiusKm, parseSearchAnchor, RADIUS_OPTIONS_KM } from "../shared/venue-search.ts";
+import { cleanAnchorText, formatRadius, isRadiusKm, parseSearchAnchor, RADIUS_OPTIONS_KM, searchCentreStep } from "../shared/venue-search.ts";
 
 const json = { "Content-Type": "application/json" };
 
@@ -102,6 +102,28 @@ test("snapshot validation keeps a valid anchor, rejects a malformed one and load
 	assert.equal(Object.hasOwn(legacy, "anchor"), false);
 	assert.equal(validateSnapshot({ ...snapshot, radiusKm: 0.5 })?.radiusKm, 0.5);
 	assert.equal(validateSnapshot({ ...snapshot, radiusKm: 0.25 }), undefined);
+});
+
+test("an anchor may carry its town search's types and radius, strictly validated", () => {
+	const from = { types: ["drinks", "food"], radiusKm: 5 };
+	assert.deepEqual(parseSearchAnchor({ ...anchor, from }), { ...anchor, from });
+	assert.deepEqual(validateSnapshot({ ...snapshot, anchor: { ...anchor, from } }).anchor.from, from);
+	for (const bad of [
+		null, [], "town", { types: [], radiusKm: 5 }, { types: ["food", "food"], radiusKm: 5 }, { types: ["shopping"], radiusKm: 5 },
+		{ types: ["food"], radiusKm: 3 }, { types: ["food"] }, { radiusKm: 5 }, { types: ["food"], radiusKm: 5, extra: 1 }, { types: "food", radiusKm: 5 },
+	]) {
+		assert.equal(parseSearchAnchor({ ...anchor, from: bad }), undefined, JSON.stringify(bad));
+		assert.equal(validateSnapshot({ ...snapshot, anchor: { ...anchor, from: bad } }), undefined);
+	}
+});
+
+test("cleanAnchorText strips control characters; map-area snapping scales with the radius", () => {
+	assert.equal(cleanAnchorText("The\nCrown\t\u0000 Inn "), "The Crown Inn");
+	assert.ok(parseSearchAnchor({ ...anchor, name: cleanAnchorText("The\r\nCrown") }));
+	assert.equal(searchCentreStep(0.5), 0.0005);
+	assert.equal(searchCentreStep(1), 0.001);
+	assert.equal(searchCentreStep(5), 0.005);
+	assert.equal(searchCentreStep(20), 0.005);
 });
 
 test("shared searches round-trip an anchor and still serve legacy snapshots without one", async () => {

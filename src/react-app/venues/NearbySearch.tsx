@@ -15,7 +15,7 @@ export function NearbyButton({ venue, disabled, onFind }: { venue: Venue; disabl
 	if (!anchor) return null;
 	return (
 		<button type="button" className="nearby-button" disabled={disabled} onClick={() => onFind(anchor)}
-			aria-label={`Find venues near ${anchor.name}`}>
+			aria-label={`Find nearby ${anchor.name}`}>
 			<span aria-hidden="true">📍 </span>Find nearby…
 		</button>
 	);

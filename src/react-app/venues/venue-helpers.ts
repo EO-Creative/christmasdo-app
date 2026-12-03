@@ -1,5 +1,5 @@
 import type { VenueType } from "../../shared/search-intent.ts";
-import { RADIUS_OPTIONS_KM } from "../../shared/venue-search.ts";
+import { RADIUS_OPTIONS_KM, searchCentreStep } from "../../shared/venue-search.ts";
 import { requestJson as requestApiJson } from "../lib/api";
 import { sortVenuesBySuitability } from "./venue-utils";
 import type { Venue, VenueSearchResponse } from "./types";
@@ -30,8 +30,11 @@ export function normalizedResults(data: VenueSearchResponse, groupSize: number):
 	})) as Record<VenueType, Venue[]>;
 }
 
-export function mapSearchCenter(center: { lat: number; lon: number }) {
-	return { lat: Math.max(-90, Math.min(90, Math.round(center.lat * 200) / 200)), lon: Math.max(-180, Math.min(180, Math.round(center.lon * 200) / 200)) };
+/** Snaps a map-area search centre to a grid proportional to the radius (see searchCentreStep). */
+export function mapSearchCenter(center: { lat: number; lon: number }, radiusKm = 5) {
+	const step = searchCentreStep(radiusKm);
+	const snap = (value: number) => Number((Math.round(value / step) * step).toFixed(6));
+	return { lat: Math.max(-90, Math.min(90, snap(center.lat))), lon: Math.max(-180, Math.min(180, snap(center.lon))) };
 }
 
 export function safeWebsiteUrl(value: string): string | undefined {

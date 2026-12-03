@@ -1,7 +1,7 @@
 /** "Search near a venue" (anchor search): pure helpers shared by the venue finder and the party tab. */
 import type { ItineraryItem } from "../../shared/itinerary.ts";
 import type { VenueType } from "../../shared/search-intent.ts";
-import { ANCHOR_LIMITS, formatRadius, type SearchAnchor } from "../../shared/venue-search.ts";
+import { ANCHOR_LIMITS, cleanAnchorText, formatRadius, type SearchAnchor } from "../../shared/venue-search.ts";
 import { getVenueCoordinates, type MapVenue } from "./map-utils.ts";
 
 const allVenueTypes: VenueType[] = ["activities", "food", "drinks"];
@@ -22,9 +22,10 @@ const venueTypeByKind: Partial<Record<ItineraryItem["kind"], VenueType>> = { foo
 export function itineraryAnchorOptions(items: ItineraryItem[]): AnchorOption[] {
 	return items.flatMap((item) => {
 		if (typeof item.lat !== "number" || typeof item.lon !== "number") return [];
-		const name = (item.venueName ?? item.title).trim().slice(0, ANCHOR_LIMITS.name);
+		const name = cleanAnchorText(item.venueName ?? item.title).slice(0, ANCHOR_LIMITS.name).trim();
 		if (!name) return [];
-		const venueId = item.venueId && item.venueId.length <= ANCHOR_LIMITS.venueId ? item.venueId : undefined;
+		const venueId = item.venueId && item.venueId.trim() && item.venueId.length <= ANCHOR_LIMITS.venueId &&
+			cleanAnchorText(item.venueId) === item.venueId ? item.venueId : undefined;
 		return [{
 			id: item.id,
 			label: `${item.startTime} · ${name}`,
@@ -37,9 +38,11 @@ export function itineraryAnchorOptions(items: ItineraryItem[]): AnchorOption[] {
 /** The anchor for a venue result, or undefined when it has no usable name or coordinates. */
 export function anchorFromVenue(venue: MapVenue): SearchAnchor | undefined {
 	const coordinates = getVenueCoordinates(venue);
-	const name = venue.tags.name?.trim().slice(0, ANCHOR_LIMITS.name);
+	// Provider names can contain control characters (e.g. newlines) that the server rightly rejects.
+	const name = cleanAnchorText(venue.tags.name ?? "").slice(0, ANCHOR_LIMITS.name).trim();
 	if (!coordinates || !name) return undefined;
-	const venueId = venue.id && venue.id.length <= ANCHOR_LIMITS.venueId ? venue.id : undefined;
+	const venueId = venue.id && venue.id.trim() && venue.id.length <= ANCHOR_LIMITS.venueId && cleanAnchorText(venue.id) === venue.id
+		? venue.id : undefined;
 	return { name, ...(venueId ? { venueId } : {}), lat: coordinates.lat, lon: coordinates.lon };
 }
 

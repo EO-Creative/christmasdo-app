@@ -33,9 +33,29 @@ export interface SearchAnchor {
 	venueId?: string;
 	lat: number;
 	lon: number;
+	/** The town search this anchor search came from, so "Back to <town> search" can repeat it. */
+	from?: AnchorTownSearch;
 }
 
-const ANCHOR_KEYS = new Set(["name", "venueId", "lat", "lon"]);
+export interface AnchorTownSearch {
+	types: ("activities" | "food" | "drinks")[];
+	radiusKm: RadiusKm;
+}
+
+const ANCHOR_KEYS = new Set(["name", "venueId", "lat", "lon", "from"]);
+const TOWN_SEARCH_KEYS = new Set(["types", "radiusKm"]);
+const TOWN_SEARCH_TYPES = ["activities", "food", "drinks"];
+
+function parseTownSearch(value: unknown): AnchorTownSearch | undefined {
+	if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+	const record = value as Record<string, unknown>;
+	if (Object.keys(record).some((key) => !TOWN_SEARCH_KEYS.has(key))) return undefined;
+	const { types, radiusKm } = record;
+	if (!Array.isArray(types) || types.length < 1 || types.length > TOWN_SEARCH_TYPES.length ||
+		types.some((type) => typeof type !== "string" || !TOWN_SEARCH_TYPES.includes(type)) ||
+		new Set(types).size !== types.length || !isRadiusKm(radiusKm)) return undefined;
+	return { types: [...types] as AnchorTownSearch["types"], radiusKm };
+}
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 
@@ -55,5 +75,23 @@ export function parseSearchAnchor(value: unknown): SearchAnchor | undefined {
 		venueId.length > ANCHOR_LIMITS.venueId || CONTROL_CHARACTERS.test(venueId))) return undefined;
 	if (typeof lat !== "number" || !Number.isFinite(lat) || lat < -90 || lat > 90) return undefined;
 	if (typeof lon !== "number" || !Number.isFinite(lon) || lon < -180 || lon > 180) return undefined;
-	return { name: trimmedName, ...(venueId !== undefined ? { venueId } : {}), lat, lon };
+	const from = record.from === undefined ? undefined : parseTownSearch(record.from);
+	if (record.from !== undefined && !from) return undefined;
+	return { name: trimmedName, ...(venueId !== undefined ? { venueId } : {}), lat, lon, ...(from ? { from } : {}) };
+}
+
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARACTERS_GLOBAL = /[\u0000-\u001f\u007f]+/g;
+
+/** Removes control characters (e.g. a newline in a provider's venue name) so a name passes validation. */
+export function cleanAnchorText(value: string): string {
+	return value.replace(CONTROL_CHARACTERS_GLOBAL, " ").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Grid step (degrees) for snapping a map-area search centre so nearby moves share cached results: at
+ * most a tenth of the radius (≈ 55 m at 0.5 km), and never coarser than the original 0.005°.
+ */
+export function searchCentreStep(radiusKm: number): number {
+	return Math.min(0.005, radiusKm / 1000);
 }
