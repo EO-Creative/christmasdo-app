@@ -50,7 +50,7 @@ export function isVenueCategory(type: VenueType, category: unknown): category is
 
 export function venueCategoryLabel(type: VenueType, category: string): string {
 	return venueCategoryOptions[type].find((option) => option.key === category)?.label
-		?? category.split(".").at(-1)?.replace(/_/g, " ") ?? "Venue";
+		?? category.split(".").pop()?.replace(/_/g, " ") ?? "Venue";
 }
 
 /** The profile fields a business edits (PATCH /api/business/venues/:id). */

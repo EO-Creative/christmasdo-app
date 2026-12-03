@@ -17,6 +17,15 @@ export type Route =
 	| { name: "sign-in" }
 	| { name: "verify" }
 	| { name: "account" }
+	/**
+	 * Venue businesses: `/business` (landing + your venues), `/business/claim?sourceKey=…&placeId=…&name=…`,
+	 * `/business/venues/new`, `/business/venues/:venueId` (editor), `/business/admin` (site admins).
+	 */
+	| { name: "business" }
+	| { name: "business-claim" }
+	| { name: "business-new-venue" }
+	| { name: "business-venue"; venueId: string }
+	| { name: "business-admin" }
 	| { name: "not-found" };
 
 export function parseRoute(pathname: string, search: string): Route {
@@ -26,6 +35,12 @@ export function parseRoute(pathname: string, search: string): Route {
 	if (path === "/sign-in") return { name: "sign-in" };
 	if (path === "/auth/verify") return { name: "verify" };
 	if (path === "/account") return { name: "account" };
+	if (path === "/business") return { name: "business" };
+	if (path === "/business/claim") return { name: "business-claim" };
+	if (path === "/business/admin") return { name: "business-admin" };
+	if (path === "/business/venues/new") return { name: "business-new-venue" };
+	const businessVenue = /^\/business\/venues\/([^/]+)$/.exec(path);
+	if (businessVenue) return { name: "business-venue", venueId: decodeURIComponent(businessVenue[1]) };
 	const party = /^\/p\/([^/]+)(?:\/([^/]+))?$/.exec(path);
 	if (party) {
 		const partyId = decodeURIComponent(party[1]);

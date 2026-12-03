@@ -8,6 +8,7 @@ import { getBrowserId } from "../lib/storage";
 import { AnchorBanner, AnchorPill, BackToTownButton, NearbyButton, PlanAnchorPicker } from "./NearbySearch";
 import { anchorContext, formatDistance, shouldSearchMapArea, typesAround, type AnchorOption } from "./nearby-utils";
 import { ResultsMap } from "./ResultsMap";
+import { ClaimVenueLink, VenueProfileDetails, profileListedCapacity } from "./VenueProfileBits";
 import { distanceMeters, getVenueCoordinates, type VenueType as MapVenueType } from "./map-utils";
 import { getCapacityStatus } from "./venue-utils";
 import { mapSearchCenter, normalizedResults, radiusOptions, requestJson, safeWebsiteUrl, venueTypeLabels, venueTypes } from "./venue-helpers";
@@ -592,7 +593,9 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 	const renderVenueCard = (venue: Venue, categoryType: VenueType, shortlistItem?: ShortlistItem) => {
 		const lat = venue.lat ?? venue.center?.lat;
 		const lon = venue.lon ?? venue.center?.lon;
-		const capacityStatus = getCapacityStatus(venue.tags.capacity, searchedGroupSize);
+		// A verified venue's own stated capacity wins over map data.
+		const listedCapacity = profileListedCapacity(venue) ?? venue.tags.capacity;
+		const capacityStatus = getCapacityStatus(listedCapacity, searchedGroupSize);
 		const category = (venue.category || venue.tags.amenity || venue.tags.leisure || "venue")
 			.replace(/_/g, " ")
 			.replace(/^\w/, (letter) => letter.toUpperCase());
@@ -626,18 +629,20 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 				<h3>{venue.tags.name}</h3>
 				{address && <p className="venue-address">{address}</p>}
 				{distance && <p className="venue-distance">{distance}</p>}
+				<VenueProfileDetails venue={venue} />
 				<p className={`capacity-detail ${capacityStatus}`}>
-					{capacityStatus === "fits" && `Listed capacity: ${venue.tags.capacity} people`}
-					{capacityStatus === "too-small" && `Listed for ${venue.tags.capacity} people; your group is ${searchedGroupSize}`}
-					{capacityStatus === "unknown" && (venue.tags.capacity ? `Capacity listed: ${venue.tags.capacity} (confirm with venue).` : "Capacity unknown; ask the venue about your group.")}
+					{capacityStatus === "fits" && `Listed capacity: ${listedCapacity} people`}
+					{capacityStatus === "too-small" && `Listed for ${listedCapacity} people; your group is ${searchedGroupSize}`}
+					{capacityStatus === "unknown" && (listedCapacity ? `Capacity listed: ${listedCapacity} (confirm with venue).` : "Capacity unknown; ask the venue about your group.")}
 				</p>
-				<p className="capacity-detail">{venue.tags.price ? `Listed price information: ${venue.tags.price}. Confirm current group prices.` : "Price unknown; ask the venue for a quote."}</p>
+				{(venue.tags.price || !venue.pricePerHead) && <p className="capacity-detail">{venue.tags.price ?`Listed price information: ${venue.tags.price}. Confirm current group prices.` : "Price unknown; ask the venue for a quote."}</p>}
 				<div className="venue-links">
 					<a href={mapUrl} target="_blank" rel="noreferrer">View map <span aria-hidden="true">↗</span></a>
 					{website && <a href={website} target="_blank" rel="noreferrer">Website <span aria-hidden="true">↗</span></a>}
 					{phoneLink && <a href={`tel:${phoneLink}`}>Call venue</a>}
 					{!isAnchor && <NearbyButton venue={venue} disabled={loading} onFind={(target) => void searchNear(target, categoryType)} />}
 				</div>
+				<ClaimVenueLink venue={venue} />
 				{shareId && (
 					<div className="venue-actions">
 						<button

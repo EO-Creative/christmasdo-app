@@ -1,0 +1,197 @@
+/* Christmas Do for venues: /business, claim, editor and site admin pages. Every selector is .business-… */
+.business-page h1 {
+	margin-bottom: var(--space-3);
+}
+
+.business-narrow {
+	max-width: 44rem;
+}
+
+.business-hero {
+	margin-bottom: var(--space-6);
+}
+
+.business-grid {
+	display: grid;
+	gap: var(--space-4);
+	margin-bottom: var(--space-6);
+}
+
+@media (min-width: 760px) {
+	.business-grid {
+		grid-template-columns: 2fr 1fr;
+	}
+}
+
+.business-steps {
+	display: grid;
+	gap: var(--space-3);
+	margin: var(--space-3) 0 0;
+	padding-left: 1.25rem;
+}
+
+.business-price {
+	margin: var(--space-2) 0;
+	color: var(--color-text-muted);
+}
+
+.business-price-amount {
+	font-family: var(--font-display);
+	font-size: 2rem;
+	color: var(--color-heading);
+}
+
+.business-signin {
+	max-width: 36rem;
+}
+
+.business-yours {
+	display: grid;
+	gap: var(--space-4);
+}
+
+.business-yours-header,
+.business-venue-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: var(--space-3);
+}
+
+.business-venue-head h1,
+.business-venue-head h3 {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+
+.business-venue-list,
+.business-claim-list,
+.business-admin-list {
+	display: grid;
+	gap: var(--space-3);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.business-venue-card {
+	display: grid;
+	gap: var(--space-3);
+	justify-items: start;
+}
+
+.business-claim-list li,
+.business-admin-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2);
+}
+
+.business-muted {
+	margin: 0;
+	color: var(--color-text-muted);
+	font-size: 0.9rem;
+}
+
+.business-break {
+	overflow-wrap: anywhere;
+}
+
+.business-listing {
+	width: 100%;
+	padding: var(--space-3) var(--space-4);
+	border: 1px solid var(--color-border);
+	border-radius: var(--radius-lg);
+	background: var(--color-surface-muted);
+	margin: var(--space-3) 0;
+}
+
+.business-listing-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2);
+}
+
+.business-listing-label {
+	font-weight: 600;
+}
+
+.business-listing-detail {
+	margin: var(--space-2) 0 0;
+	color: var(--color-text-muted);
+	font-size: 0.9rem;
+}
+
+.business-textarea {
+	min-height: 6rem;
+	resize: vertical;
+}
+
+.business-checkbox {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-height: 44px;
+	cursor: pointer;
+}
+
+.business-checkbox input {
+	width: 1.25rem;
+	height: 1.25rem;
+	flex: none;
+}
+
+.business-locate {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}
+
+.business-locate .input {
+	flex: 1 1 14rem;
+	min-width: 0;
+}
+
+.business-saved {
+	min-height: 1.25em;
+	margin: 0;
+	color: var(--color-text-muted);
+}
+
+.business-admin-item {
+	display: grid;
+	gap: var(--space-2);
+	padding: var(--space-3) 0;
+	border-top: 1px solid var(--color-border);
+}
+
+.business-admin-item p {
+	margin: 0;
+}
+
+.business-admin-name {
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+
+.business-note {
+	white-space: pre-line;
+	overflow-wrap: anywhere;
+	color: var(--color-text-muted);
+}
+
+.business-audit {
+	margin-top: var(--space-4);
+}
+
+.business-audit ul {
+	display: grid;
+	gap: var(--space-1);
+	padding-left: 1.25rem;
+	font-size: 0.9rem;
+	color: var(--color-text-muted);
+}

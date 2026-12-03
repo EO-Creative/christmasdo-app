@@ -38,6 +38,11 @@ export function AccountPage() {
 				<PartiesCard />
 				<div className="stack">
 					<ProfileCard />
+					<section className="card" aria-labelledby="account-venues-heading">
+						<h2 id="account-venues-heading">Run a venue?</h2>
+						<p className="card-lead">Claim your venue and add a profile that office party planners see in search.</p>
+						<Link to="/business" className="btn btn-secondary btn-sm">For venues</Link>
+					</section>
 					<SessionsCard />
 					<DeleteAccountCard />
 				</div>

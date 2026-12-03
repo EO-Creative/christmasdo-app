@@ -4,6 +4,8 @@ import type { SearchAnchor } from "../../shared/venue-search.ts";
 
 export interface Venue {
 	id: string;
+	/** Stable map identity (src/shared/venue-key.ts); missing on older cached or shared results. */
+	sourceKey?: string;
 	type: "node";
 	lat?: number;
 	lon?: number;
@@ -24,6 +26,14 @@ export interface Venue {
 		capacity?: string;
 		price?: string;
 	};
+	/* Venue business profile, present only while the venue's listing is live (src/worker/lib/venues.ts). */
+	venueId?: string;
+	verified?: boolean;
+	description?: string;
+	capacitySeated?: number;
+	capacityStanding?: number;
+	pricePerHead?: { minPence: number | null; maxPence: number | null };
+	privateHire?: boolean;
 }
 
 export interface SearchSnapshot {

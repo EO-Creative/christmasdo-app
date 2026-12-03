@@ -7,6 +7,11 @@
 import { useState } from "react";
 import { AccountPage } from "./auth/AccountPage";
 import { AuthProvider } from "./auth/AuthProvider";
+import { BusinessAdminPage } from "./business/BusinessAdminPage";
+import { BusinessPage } from "./business/BusinessPage";
+import { ClaimVenuePage } from "./business/ClaimVenuePage";
+import { NewVenuePage } from "./business/NewVenuePage";
+import { VenueEditorPage } from "./business/VenueEditorPage";
 import { SignInPage } from "./auth/SignInPage";
 import { VerifyPage } from "./auth/VerifyPage";
 import { Link } from "./components/Link";
@@ -62,6 +67,16 @@ function RouteView({ route }: { route: Route }) {
 			return <VerifyPage />;
 		case "account":
 			return <AccountPage />;
+		case "business":
+			return <BusinessPage />;
+		case "business-claim":
+			return <ClaimVenuePage />;
+		case "business-new-venue":
+			return <NewVenuePage />;
+		case "business-venue":
+			return <VenueEditorPage key={route.venueId} venueId={route.venueId} />;
+		case "business-admin":
+			return <BusinessAdminPage />;
 		case "not-found":
 			return <NotFound />;
 	}
