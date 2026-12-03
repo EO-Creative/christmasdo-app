@@ -1,4 +1,5 @@
 import type { VenueType } from "../../shared/search-intent.ts";
+import { RADIUS_OPTIONS_KM } from "../../shared/venue-search.ts";
 import { requestJson as requestApiJson } from "../lib/api";
 import { sortVenuesBySuitability } from "./venue-utils";
 import type { Venue, VenueSearchResponse } from "./types";
@@ -9,7 +10,7 @@ export const venueTypeLabels: Record<VenueType, string> = {
 	drinks: "Drinks",
 };
 export const venueTypes: VenueType[] = ["activities", "food", "drinks"];
-export const radiusOptions = [1, 2, 5, 10, 20];
+export const radiusOptions: readonly number[] = RADIUS_OPTIONS_KM;
 
 /** JSON request with the venue finder's original error wording. */
 export function requestJson<T>(url: string, init?: RequestInit): Promise<T> {

@@ -1,5 +1,6 @@
 /** Client-side shapes of venue search results and shared searches (mirrors the Worker API). */
 import type { SearchIntent, VenueType } from "../../shared/search-intent.ts";
+import type { SearchAnchor } from "../../shared/venue-search.ts";
 
 export interface Venue {
 	id: string;
@@ -32,6 +33,8 @@ export interface SearchSnapshot {
 	types: VenueType[];
 	prompt?: string;
 	intent?: SearchIntent;
+	/** "Search near a venue": the search centre; `location` stays the town/city search. */
+	anchor?: SearchAnchor;
 	results: Record<VenueType, Venue[]>;
 }
 

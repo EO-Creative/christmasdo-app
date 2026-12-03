@@ -1,0 +1,129 @@
+/* "Search near a venue" (anchor search). Every selector is prefixed with .nearby-. */
+
+.nearby-button {
+	display: inline-flex;
+	align-items: center;
+	min-height: 36px;
+	padding: 0 var(--space-2);
+	border: 0;
+	border-radius: var(--radius-sm);
+	background: transparent;
+	color: var(--color-link);
+	font: inherit;
+	font-size: 0.84rem;
+	font-weight: 700;
+	cursor: pointer;
+}
+
+.nearby-button:not(:disabled):hover {
+	background: var(--color-primary-soft);
+	color: var(--color-on-primary-soft);
+}
+
+.nearby-button:disabled {
+	cursor: wait;
+	opacity: 0.65;
+}
+
+.nearby-anchor-pill {
+	align-self: flex-start;
+}
+
+.nearby-banner {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2) var(--space-3);
+	padding: var(--space-3);
+	margin: var(--space-2) 0;
+	border: 1px solid var(--color-festive-soft);
+	border-left: 4px solid var(--color-festive);
+	border-radius: var(--radius-md);
+	background: var(--color-surface-raised);
+}
+
+.nearby-banner-text {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-width: 0;
+	margin: 0;
+	color: var(--color-heading);
+	font-weight: 700;
+	overflow-wrap: anywhere;
+}
+
+.nearby-banner-icon {
+	color: var(--color-festive);
+	font-size: 1.1rem;
+}
+
+.nearby-back {
+	min-height: 40px;
+	max-width: 100%;
+	white-space: normal;
+	text-align: left;
+}
+
+.nearby-plan {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	margin: var(--space-3) 0;
+}
+
+.nearby-plan label {
+	color: var(--color-heading);
+	font-weight: 700;
+}
+
+.nearby-plan-row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}
+
+.nearby-plan-row select {
+	flex: 1 1 200px;
+	min-width: 0;
+}
+
+.nearby-plan-button {
+	flex: 0 0 auto;
+	min-height: 48px;
+}
+
+/* Leaflet marker for the search centre: a festive star, larger than the venue markers. */
+.nearby-map-anchor-icon {
+	border: 0;
+	background: transparent;
+}
+
+.nearby-map-anchor {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 42px;
+	height: 42px;
+	border: 3px solid var(--color-snow);
+	border-radius: 50%;
+	background: var(--color-festive);
+	color: var(--color-on-festive);
+	font-size: 1.3rem;
+	line-height: 1;
+	box-shadow: 0 2px 10px rgba(18, 38, 29, 0.5);
+}
+
+.nearby-legend-anchor {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 16px;
+	height: 16px;
+	border-radius: 50%;
+	background: var(--color-festive);
+	color: var(--color-on-festive);
+	font-size: 0.7rem;
+	line-height: 1;
+}

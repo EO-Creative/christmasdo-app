@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { parseSearchIntent, type SearchIntent, type VenueType } from "../../shared/search-intent.ts";
+import { ANCHOR_DEFAULT_RADIUS_KM, formatRadius, type SearchAnchor } from "../../shared/venue-search.ts";
 import { LocationCombobox } from "../components/LocationCombobox";
 import { Link } from "../components/Link";
 import type { GeocodingResult, LocationSearchResponse } from "../lib/location";
 import { getBrowserId } from "../lib/storage";
+import { AnchorBanner, AnchorPill, BackToTownButton, NearbyButton, PlanAnchorPicker } from "./NearbySearch";
+import { anchorContext, formatDistance, typesAround, type AnchorOption } from "./nearby-utils";
 import { ResultsMap } from "./ResultsMap";
-import { distanceMeters, type VenueType as MapVenueType } from "./map-utils";
+import { distanceMeters, getVenueCoordinates, type VenueType as MapVenueType } from "./map-utils";
 import { getCapacityStatus } from "./venue-utils";
 import { mapSearchCenter, normalizedResults, radiusOptions, requestJson, safeWebsiteUrl, venueTypeLabels, venueTypes } from "./venue-helpers";
 import type { SearchSnapshot, SharedSearchResponse, ShortlistItem, Venue, VenueSearchResponse } from "./types";
@@ -22,6 +25,25 @@ export interface VenueFinderProps {
 	defaultGroupSize?: number;
 	/** Called after a party search is saved (the party's active search changed). */
 	onSearchSaved?: (searchId: string) => void;
+	/** Extra places to search near (e.g. the party's itinerary stops with coordinates). */
+	anchorOptions?: AnchorOption[];
+}
+
+/** What "Back to <town> search" returns to after searching near a venue. */
+interface TownReturn {
+	types: VenueType[];
+	radiusKm: number;
+	/** Standalone only: the town search's share id, reopened as it was (shortlist and votes included). */
+	shareId?: string;
+}
+
+/** Overrides for one search run; anything omitted comes from the form. `anchor: null` searches the town. */
+interface SearchRequest {
+	anchor?: SearchAnchor | null;
+	types?: VenueType[];
+	radiusKm?: number;
+	/** Called once the search goes ahead (after any confirmation). */
+	onStart?: () => void;
 }
 
 /**
@@ -31,7 +53,7 @@ export interface VenueFinderProps {
  * Standalone (`/venues`, legacy `/?share=<id>`): share links use `?share=<id>`.
  * Embedded (`partyId` set): no URL changes; everyone in the party sees the party's active shortlist.
  */
-export function VenueFinder({ partyId, initialSearchId, defaultLocation, defaultGroupSize, onSearchSaved }: VenueFinderProps) {
+export function VenueFinder({ partyId, initialSearchId, defaultLocation, defaultGroupSize, onSearchSaved, anchorOptions = [] }: VenueFinderProps) {
 	const embedded = Boolean(partyId);
 	const [initialShareId] = useState(() => partyId
 		? initialSearchId ?? ""
@@ -78,6 +100,12 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 	const [resultsView, setResultsView] = useState<"list" | "map">("list");
 	const [error, setError] = useState("");
 	const [shareError, setShareError] = useState("");
+	// "Search near a venue": `anchor` is the centre the form will search (cleared by choosing another
+	// location or moving the map), `searchedAnchor` the centre of the results shown.
+	const [anchor, setAnchor] = useState<SearchAnchor>();
+	const [searchedAnchor, setSearchedAnchor] = useState<SearchAnchor>();
+	const [townReturn, setTownReturn] = useState<TownReturn>();
+	const resultsRef = useRef<HTMLElement>(null);
 	// A later default (e.g. the party's confirmed headcount arriving) replaces the group size only while
 	// it is untouched and no search or shared shortlist has been loaded.
 	if (defaultGroupSize !== appliedDefaultGroupSize) {
@@ -96,7 +124,11 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 		setInterpreted(snapshot.intent ? { prompt: snapshot.prompt ?? "", intent: snapshot.intent, source: "saved" } : undefined);
 		setTypesEdited(true);
 		setMapCenter(undefined);
-		const initialMapCenter = mapSearchCenter(snapshot.location);
+		setAnchor(snapshot.anchor);
+		setSearchedAnchor(snapshot.anchor);
+		setTownReturn(undefined);
+		const searchCentre = snapshot.anchor ?? snapshot.location;
+		const initialMapCenter = mapSearchCenter(searchCentre);
 		lastMapCenter.current = `${initialMapCenter.lat},${initialMapCenter.lon}`;
 		setLocation(snapshot.location.label);
 		setSelectedLocation({
@@ -108,7 +140,7 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 		setGroupSize(String(snapshot.groupSize));
 		setSearchedGroupSize(snapshot.groupSize);
 		setSearchedLocation(snapshot.location.label);
-		setSearchedCoordinates({ lat: snapshot.location.lat, lon: snapshot.location.lon });
+		setSearchedCoordinates({ lat: searchCentre.lat, lon: searchCentre.lon });
 		setSearchedRadiusKm(snapshot.radiusKm);
 		setSearchedTypes(snapshot.types);
 		setRadiusKm(snapshot.radiusKm);
@@ -216,10 +248,21 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 		}
 	};
 
-	const searchVenues = async (event: React.FormEvent<HTMLFormElement>) => {
-		event.preventDefault();
-		if (embedded && shareId && shortlist.length > 0 &&
-			!window.confirm("A new search replaces the party’s shared shortlist and its votes for everyone. Continue?")) return;
+	/** Runs a search and saves it for sharing. Resolves false if the user cancelled it. */
+	const runSearch = async (request: SearchRequest = {}): Promise<boolean> => {
+		const searchAnchor = request.anchor === undefined ? anchor : request.anchor ?? undefined;
+		const searchRadiusKm = request.radiusKm ?? radiusKm;
+		if (embedded && shareId && shortlist.length > 0 && !window.confirm(searchAnchor
+			? `Searching near ${searchAnchor.name} replaces the party’s shared shortlist and its votes for everyone. Continue?`
+			: "A new search replaces the party’s shared shortlist and its votes for everyone. Continue?")) return false;
+		request.onStart?.();
+		setAnchor(searchAnchor);
+		setSearchedAnchor(undefined);
+		setRadiusKm(searchRadiusKm);
+		if (request.types) {
+			setTypesEdited(true);
+			setTypes(Object.fromEntries(venueTypes.map((type) => [type, request.types!.includes(type)])) as typeof types);
+		}
 		setError("");
 		setShareError("");
 		setShareId("");
@@ -234,18 +277,20 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 		const requestedGroupSize = Number(groupSize);
 		if (!Number.isSafeInteger(requestedGroupSize) || requestedGroupSize < 1 || requestedGroupSize > 10000) {
 			setError("Enter a whole number of people between 1 and 10,000.");
-			return;
+			return true;
 		}
 
 		setSearchedGroupSize(requestedGroupSize);
 		setLoading(true);
 		try {
 			const interpretation = await interpretDescription(submittedPrompt);
-			const selectedTypes = typesEdited || !submittedPrompt
-				? venueTypes.filter((type) => types[type]) : interpretation.intent.types;
+			const selectedTypes = request.types ?? (typesEdited || !submittedPrompt
+				? venueTypes.filter((type) => types[type]) : interpretation.intent.types);
 			if (selectedTypes.length === 0) throw new Error("Choose at least one venue type to search.");
 			setTypes(Object.fromEntries(venueTypes.map((type) => [type, selectedTypes.includes(type)])) as typeof types);
 			let place = selectedLocation;
+			// Near a venue the anchor is the centre; without a town it also stands in as the location.
+			if (!place && searchAnchor) place = { id: searchAnchor.name, label: searchAnchor.name, lat: searchAnchor.lat, lon: searchAnchor.lon };
 			if (!place) {
 				const geocodingResults = await requestJson<LocationSearchResponse>(
 					`/api/geocode?q=${encodeURIComponent(location.trim())}`,
@@ -260,12 +305,13 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 				throw new Error("The location search returned invalid coordinates. Please try another place.");
 			}
 
+			const centre = searchAnchor ?? { lat, lon };
 			const params = new URLSearchParams({
-				lat: String(lat),
-				lon: String(lon),
+				lat: String(centre.lat),
+				lon: String(centre.lon),
 				types: selectedTypes.join(","),
 				groupSize: String(requestedGroupSize),
-				radiusKm: String(radiusKm),
+				radiusKm: String(searchRadiusKm),
 				prompt: submittedPrompt,
 				intent: JSON.stringify(interpretation.intent),
 			});
@@ -274,18 +320,22 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 			setResults(groupedResults);
 			setSharedResults(groupedResults);
 			setMapCenter(undefined);
-			const initialMapCenter = mapSearchCenter(place);
+			const initialMapCenter = mapSearchCenter(centre);
 			lastMapCenter.current = `${initialMapCenter.lat},${initialMapCenter.lon}`;
-			setLocation(place.label);
-			setSelectedLocation(place);
-			setSearchedCoordinates({ lat, lon });
+			if (!searchAnchor || selectedLocation) {
+				setLocation(place.label);
+				setSelectedLocation(place);
+			}
+			setSearchedCoordinates({ lat: centre.lat, lon: centre.lon });
+			setSearchedAnchor(searchAnchor);
 			const snapshot: SearchSnapshot = {
 				location: { label: place.label, lat, lon },
 				groupSize: requestedGroupSize,
-				radiusKm,
+				radiusKm: searchRadiusKm,
 				types: selectedTypes,
 				prompt: submittedPrompt || undefined,
 				intent: interpretation.intent,
+				...(searchAnchor ? { anchor: searchAnchor } : {}),
 				results: groupedResults,
 			};
 			setSearchedPrompt(submittedPrompt);
@@ -316,6 +366,64 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 		} finally {
 			setLoading(false);
 		}
+		return true;
+	};
+
+	const searchVenues = (event: React.FormEvent<HTMLFormElement>) => {
+		event.preventDefault();
+		void runSearch();
+	};
+
+	/** "Find nearby…": re-centre on a venue or plan stop, 1 km by default, searching the other venue types. */
+	const searchNear = async (target: SearchAnchor, ownType?: VenueType) => {
+		const currentTypes = searchedTypes.length ? searchedTypes : venueTypes.filter((type) => types[type]);
+		const returnTo: TownReturn | undefined = townReturn ?? (searchedAnchor || !hasSearched ? undefined : {
+			types: currentTypes,
+			radiusKm: searchedRadiusKm,
+			shareId: !embedded && shareId ? shareId : undefined,
+		});
+		// The clicked card is replaced by the new results, so move focus (and the view) to the results.
+		const started = await runSearch({
+			anchor: target, types: typesAround(ownType, currentTypes), radiusKm: ANCHOR_DEFAULT_RADIUS_KM,
+			onStart: () => resultsRef.current?.focus(),
+		});
+		if (started) setTownReturn(returnTo);
+	};
+
+	// The town to return to; none when the anchor itself stood in as the location.
+	const townLabel = selectedLocation?.label ?? location.trim();
+	const backLabel = townLabel && townLabel !== (anchor ?? searchedAnchor)?.name ? townLabel : undefined;
+
+	/** "Back to <town> search": reopen the town search (standalone) or run it again. */
+	const backToTown = async () => {
+		const returnTo = townReturn;
+		if (!backLabel) {
+			// The anchor was the only location: let the user type a town instead.
+			setAnchor(undefined);
+			setLocation("");
+			setSelectedLocation(undefined);
+			setTownReturn(undefined);
+			document.getElementById("location")?.focus();
+			return;
+		}
+		if (!embedded && returnTo?.shareId) {
+			setError("");
+			setShareError("");
+			setLoading(true);
+			try {
+				await loadSharedSearch(returnTo.shareId, voterId || getBrowserId());
+				const url = new URL(window.location.href);
+				url.searchParams.set("share", returnTo.shareId);
+				window.history.replaceState(null, "", url);
+			} catch (caughtError) {
+				setError(caughtError instanceof Error ? caughtError.message : "Could not reopen the town search.");
+			} finally {
+				setLoading(false);
+			}
+			return;
+		}
+		const started = await runSearch({ anchor: null, types: returnTo?.types ?? [...venueTypes], radiusKm: returnTo?.radiusKm ?? 5 });
+		if (started) setTownReturn(undefined);
 	};
 
 	useEffect(() => {
@@ -372,6 +480,9 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 		const key = `${rounded.lat},${rounded.lon}`;
 		if (lastMapCenter.current === key) return;
 		lastMapCenter.current = key;
+		// "Search this area" replaces the anchor: results are now around the map centre.
+		setAnchor(undefined);
+		setSearchedAnchor(undefined);
 		setMapCenter(rounded);
 	};
 	const shareUrl = shareId ? new URL(`?share=${encodeURIComponent(shareId)}`, window.location.href).href : "";
@@ -460,7 +571,12 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 			venue.tags["addr:city"],
 			venue.tags["addr:postcode"],
 		].filter(Boolean).join(", ");
-		const distance = typeof venue.distance === "number" ? `${(venue.distance / 1000).toFixed(1)} km from its search centre` : "";
+		const coordinates = getVenueCoordinates(venue);
+		const isAnchor = Boolean(searchedAnchor?.venueId && searchedAnchor.venueId === venue.id);
+		const anchorDistance = searchedAnchor && coordinates ? distanceMeters(searchedAnchor, coordinates) : undefined;
+		const distance = anchorDistance !== undefined && searchedAnchor
+			? (isAnchor ? "" : `${formatDistance(anchorDistance)} from ${searchedAnchor.name}`)
+			: typeof venue.distance === "number" ? `${(venue.distance / 1000).toFixed(1)} km from its search centre` : "";
 		const website = venue.tags.website ? safeWebsiteUrl(venue.tags.website) : undefined;
 		const phoneLink = venue.tags.phone?.replace(/[^\d+]/g, "");
 		const mapUrl = `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=17/${lat}/${lon}`;
@@ -472,6 +588,7 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 			<article className="venue-card" key={`${categoryType}-${venue.id}`}>
 				<div className="venue-card-topline">
 					<span className="category-pill">{category}</span>
+					{isAnchor && <AnchorPill />}
 					<span className={`capacity-status ${capacityStatus}`}>
 						{capacityStatus === "fits" ? "Capacity listed" : capacityStatus === "too-small" ? "May be too small" : "Capacity unknown"}
 					</span>
@@ -489,6 +606,7 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 					<a href={mapUrl} target="_blank" rel="noreferrer">View map <span aria-hidden="true">↗</span></a>
 					{website && <a href={website} target="_blank" rel="noreferrer">Website <span aria-hidden="true">↗</span></a>}
 					{phoneLink && <a href={`tel:${phoneLink}`}>Call venue</a>}
+					{!isAnchor && <NearbyButton venue={venue} disabled={loading} onFind={(target) => void searchNear(target, categoryType)} />}
 				</div>
 				{shareId && (
 					<div className="venue-actions">
@@ -527,7 +645,9 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 						</div>
 						<span>{shortlistedVenues.length} selected</span>
 					</div>
-					{searchedLocation && <p className="results-context">{searchedLocation} · {searchedGroupSize} people · {searchedRadiusKm} km radius</p>}
+					{searchedLocation && <p className="results-context">{searchedAnchor
+						? `${anchorContext(searchedAnchor, searchedRadiusKm)} · ${searchedGroupSize} people`
+						: `${searchedLocation} · ${searchedGroupSize} people · ${formatRadius(searchedRadiusKm)} radius`}</p>}
 					<div className="share-panel">
 						<div>
 							<h3>{embedded ? "Decide together" : "Share and decide together"}</h3>
@@ -646,13 +766,15 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 								onValueChange={(text) => {
 									setLocation(text);
 									setSelectedLocation(undefined);
+									setAnchor(undefined);
 								}}
 								onSelect={(place) => {
 									setLocation(place.label);
 									setSelectedLocation(place);
+									setAnchor(undefined);
 								}}
 								placeholder="e.g. Manchester, UK"
-								required
+								required={!anchor}
 							/>
 							<div className="form-group group-size-field">
 								<label htmlFor="groupSize">Group size</label>
@@ -677,10 +799,13 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 							<div className="form-group radius-field">
 								<label htmlFor="radiusKm">Search radius</label>
 								<select id="radiusKm" value={radiusKm} onChange={(event) => setRadiusKm(Number(event.target.value))}>
-									{radiusOptions.map((radius) => <option value={radius} key={radius}>{radius} km</option>)}
+									{radiusOptions.map((radius) => <option value={radius} key={radius}>{formatRadius(radius)}</option>)}
 								</select>
 							</div>
 						</div>
+						{anchor && <AnchorBanner anchor={anchor} radiusKm={radiusKm} townLabel={backLabel} disabled={loading} onBack={() => void backToTown()} />}
+						<PlanAnchorPicker options={anchorOptions} disabled={loading || interpreting}
+							onPick={(option) => void searchNear(option.anchor, option.type)} />
 
 						<fieldset className="form-group type-fieldset">
 							<legend>Search separately for</legend>
@@ -701,7 +826,7 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 						</fieldset>
 
 						<button className="search-button" type="submit" disabled={loading || interpreting}>
-							{loading ? "Searching nearby places…" : "Find venues"}
+							{loading ? "Searching nearby places…" : anchor ? `Find venues near ${anchor.name}` : "Find venues"}
 							<span aria-hidden="true">→</span>
 						</button>
 						<p className="privacy-note">Your request is saved with the shareable search, so avoid personal or confidential details.</p>
@@ -711,8 +836,8 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 
 				{error && <p className="alert alert-error" role="alert">{error}</p>}
 
-				<section className="results" aria-label="Venue search results" aria-live="polite">
-					{loading && <p className="loading-message">Looking for places around {location.trim()}…</p>}
+				<section className="results" aria-label="Venue search results" aria-live="polite" ref={resultsRef} tabIndex={-1}>
+					{loading && <p className="loading-message">{anchor ? `Looking for places near ${anchor.name}…` : `Looking for places around ${location.trim()}…`}</p>}
 					{!hasSearched && <p className="results-prompt">Venue suggestions appear here in separate lists for each category, ordered by capacity suitability and distance.</p>}
 					{!loading && hasSearched && !error && allResults.length === 0 && (
 						<div className="empty-state">
@@ -728,8 +853,15 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 									<p className="step-label">Venue options</p>
 									<h2 id="results-title">Results by category</h2>
 								</div>
-								<p className="results-context">{mapCenter ? "Around the last map centre" : `Near ${searchedLocation}`} · within {searchedRadiusKm} km</p>
+								<p className="results-context">{mapCenter ? `Around the last map centre · within ${formatRadius(searchedRadiusKm)}`
+									: searchedAnchor ? anchorContext(searchedAnchor, searchedRadiusKm)
+									: `Near ${searchedLocation} · within ${formatRadius(searchedRadiusKm)}`}</p>
 							</div>
+							{(searchedAnchor || townReturn) && (
+								<div className="cluster">
+									<BackToTownButton townLabel={backLabel} disabled={loading} onBack={() => void backToTown()} />
+								</div>
+							)}
 							<div className="results-view-toggle" role="group" aria-label="Results view">
 								<button type="button" className={resultsView === "list" ? "active" : ""} aria-pressed={resultsView === "list"} onClick={() => setResultsView("list")}>List view</button>
 								<button type="button" className={resultsView === "map" ? "active" : ""} aria-pressed={resultsView === "map"} onClick={() => setResultsView("map")}>Map view</button>
@@ -753,6 +885,7 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 									venues={mapVenues}
 									center={mapCenter ?? searchedCoordinates}
 									onViewportChange={handleViewportChange}
+									anchor={searchedAnchor}
 									renderVenueCard={(venue, type) => renderVenueCard(
 										venue,
 										type,
@@ -774,7 +907,7 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 												shortlist.find((item) => item.venueId === venue.id),
 											))}
 										</div>
-									) : <p className="category-empty">No matches in this category within {searchedRadiusKm} km.</p>}
+									) : <p className="category-empty">No matches in this category within {formatRadius(searchedRadiusKm)}{searchedAnchor ? ` of ${searchedAnchor.name}` : ""}.</p>}
 								</section>
 							))}
 						</>

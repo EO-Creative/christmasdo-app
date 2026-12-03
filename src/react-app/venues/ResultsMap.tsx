@@ -14,6 +14,8 @@ export interface ResultsMapProps<TVenue extends MapVenue> {
 	center: MapCoordinates;
 	renderVenueCard: (venue: TVenue, type: VenueType) => ReactNode;
 	onViewportChange?: (center: MapCoordinates, bounds: MapBounds) => void;
+	/** "Search near a venue": the search centre, drawn with a distinct star marker. */
+	anchor?: MapCoordinates & { name: string };
 }
 
 interface MapMarker {
@@ -29,10 +31,11 @@ function getMapBounds(map: L.Map): MapBounds {
 	return { south: bounds.getSouth(), north: bounds.getNorth(), west: bounds.getWest(), east: bounds.getEast() };
 }
 
-export function ResultsMap<TVenue extends MapVenue>({ venues, center, renderVenueCard, onViewportChange }: ResultsMapProps<TVenue>) {
+export function ResultsMap<TVenue extends MapVenue>({ venues, center, renderVenueCard, onViewportChange, anchor }: ResultsMapProps<TVenue>) {
 	const mapElement = useRef<HTMLDivElement>(null);
 	const mapRef = useRef<L.Map | null>(null);
 	const markerLayerRef = useRef<L.LayerGroup | null>(null);
+	const anchorLayerRef = useRef<L.LayerGroup | null>(null);
 	const markersRef = useRef(new Map<string, { marker: L.Marker; lat: number; lon: number }>());
 	const panelEntriesRef = useRef(new Map<string, HTMLElement>());
 	const initialCenter = useRef(center);
@@ -64,6 +67,7 @@ export function ResultsMap<TVenue extends MapVenue>({ venues, center, renderVenu
 		const markerLayer = L.layerGroup().addTo(map);
 		mapRef.current = map;
 		markerLayerRef.current = markerLayer;
+		anchorLayerRef.current = L.layerGroup().addTo(map);
 		const markers = markersRef.current;
 		let timer: number | undefined;
 		let resizing = false;
@@ -111,6 +115,7 @@ export function ResultsMap<TVenue extends MapVenue>({ venues, center, renderVenu
 			map.remove();
 			mapRef.current = null;
 			markerLayerRef.current = null;
+			anchorLayerRef.current = null;
 			markers.clear();
 		};
 	}, []);
@@ -157,6 +162,30 @@ export function ResultsMap<TVenue extends MapVenue>({ venues, center, renderVenu
 		}
 	}, [markerData]);
 
+	const anchorLat = anchor?.lat;
+	const anchorLon = anchor?.lon;
+	const anchorName = anchor?.name;
+	useEffect(() => {
+		const map = mapRef.current;
+		const anchorLayer = anchorLayerRef.current;
+		if (!map || !anchorLayer) return;
+		anchorLayer.clearLayers();
+		if (anchorLat === undefined || anchorLon === undefined || anchorName === undefined) return;
+		const title = `Search centre: ${anchorName}`;
+		const tooltip = document.createElement("span");
+		tooltip.textContent = title;
+		const icon = L.divIcon({
+			className: "nearby-map-anchor-icon",
+			html: '<span class="nearby-map-anchor" aria-hidden="true">★</span>',
+			iconSize: [42, 42],
+			iconAnchor: [21, 21],
+		});
+		const lon = anchorLon + 360 * Math.round((map.getCenter().lng - anchorLon) / 360);
+		L.marker([anchorLat, lon], { icon, keyboard: false, interactive: true, title, alt: title, zIndexOffset: 1000 })
+			.addTo(anchorLayer)
+			.bindTooltip(tooltip);
+	}, [anchorLat, anchorLon, anchorName]);
+
 	useEffect(() => {
 		if (!selection) return;
 		const entry = panelEntriesRef.current.get(selection.key);
@@ -175,6 +204,12 @@ export function ResultsMap<TVenue extends MapVenue>({ venues, center, renderVenu
 						{venueTypeLabels[type]}
 					</span>
 				))}
+				{anchor && (
+					<span className="map-legend-item">
+						<span className="nearby-legend-anchor" aria-hidden="true">★</span>
+						Search centre: {anchor.name}
+					</span>
+				)}
 			</div>
 			<p className="map-help">Move the map to update the visible venues. Select a marker with a click, Enter, or Space to find its cards.</p>
 			<div className="results-map-wrapper">

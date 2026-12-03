@@ -1,0 +1,61 @@
+/** "Search near a venue" (anchor search): pure helpers shared by the venue finder and the party tab. */
+import type { ItineraryItem } from "../../shared/itinerary.ts";
+import type { VenueType } from "../../shared/search-intent.ts";
+import { ANCHOR_LIMITS, formatRadius, type SearchAnchor } from "../../shared/venue-search.ts";
+import { getVenueCoordinates, type MapVenue } from "./map-utils.ts";
+
+const allVenueTypes: VenueType[] = ["activities", "food", "drinks"];
+
+/** A place offered as a search centre outside the results, e.g. a stop on the party's itinerary. */
+export interface AnchorOption {
+	id: string;
+	/** Shown in the picker, e.g. "19:30 · The Crown". */
+	label: string;
+	anchor: SearchAnchor;
+	/** The kind of place, so the search can default to the other venue types. */
+	type?: VenueType;
+}
+
+const venueTypeByKind: Partial<Record<ItineraryItem["kind"], VenueType>> = { food: "food", drinks: "drinks", activity: "activities" };
+
+/** Itinerary stops that have coordinates, as places to search near. */
+export function itineraryAnchorOptions(items: ItineraryItem[]): AnchorOption[] {
+	return items.flatMap((item) => {
+		if (typeof item.lat !== "number" || typeof item.lon !== "number") return [];
+		const name = (item.venueName ?? item.title).trim().slice(0, ANCHOR_LIMITS.name);
+		if (!name) return [];
+		const venueId = item.venueId && item.venueId.length <= ANCHOR_LIMITS.venueId ? item.venueId : undefined;
+		return [{
+			id: item.id,
+			label: `${item.startTime} · ${name}`,
+			anchor: { name, ...(venueId ? { venueId } : {}), lat: item.lat, lon: item.lon },
+			type: venueTypeByKind[item.kind],
+		}];
+	});
+}
+
+/** The anchor for a venue result, or undefined when it has no usable name or coordinates. */
+export function anchorFromVenue(venue: MapVenue): SearchAnchor | undefined {
+	const coordinates = getVenueCoordinates(venue);
+	const name = venue.tags.name?.trim().slice(0, ANCHOR_LIMITS.name);
+	if (!coordinates || !name) return undefined;
+	const venueId = venue.id && venue.id.length <= ANCHOR_LIMITS.venueId ? venue.id : undefined;
+	return { name, ...(venueId ? { venueId } : {}), lat: coordinates.lat, lon: coordinates.lon };
+}
+
+/** The venue types to search around an anchor: every type except the anchor's own. */
+export function typesAround(ownType: VenueType | undefined, fallback: VenueType[]): VenueType[] {
+	if (ownType) return allVenueTypes.filter((type) => type !== ownType);
+	return fallback.length ? [...fallback] : [...allVenueTypes];
+}
+
+/** "350 m" or "1.2 km". */
+export function formatDistance(meters: number): string {
+	const rounded = Math.round(meters / 10) * 10;
+	return rounded < 1000 ? `${Math.max(10, rounded)} m` : `${(meters / 1000).toFixed(1)} km`;
+}
+
+/** "Within 1 km of The Crown". */
+export function anchorContext(anchor: SearchAnchor, radiusKm: number): string {
+	return `Within ${formatRadius(radiusKm)} of ${anchor.name}`;
+}
