@@ -24,6 +24,7 @@ export const unsuitableVenueName = /\b(?:costa(?:\s+(?:coffee|express))?|starbuc
 export function requestedCategories(type: VenueType, intent: SearchIntent): string[] {
 	if (type === "activities" && (intent.activityCategories.length > 0 || intent.socialGames)) return intent.activityCategories;
 	if (type === "food" && intent.cuisineCategories.length > 0) return intent.cuisineCategories;
+	if (type === "drinks" && intent.drinkCategories?.length) return intent.drinkCategories;
 	return categoriesByType[type];
 }
 

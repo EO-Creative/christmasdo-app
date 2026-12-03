@@ -10,6 +10,7 @@ import {
 import { isRecord } from "../lib/validation.ts";
 import { isRadiusKm, radiusOptionsSentence } from "../../shared/venue-search.ts";
 import { withVenueProfiles } from "../lib/venues.ts";
+import { isReferencePlace, rankCandidates, similarityScore } from "../lib/venue-ranking.ts";
 
 export const venueRoutes = new Hono<AppEnv>();
 
@@ -103,33 +104,44 @@ venueRoutes.get("/", async (c) => {
 		const categoryResults = await Promise.all(types.map(async (type) => {
 			const categories = requestedCategories(type as VenueType, intent);
 			const features = categories.length ? await fetchPlaces(categories) : [];
-			const elements = features
+			const elements = rankCandidates(features
 				.map((feature) => {
 					const properties = isRecord(feature) ? feature.properties : undefined;
+					if (isReferencePlace(properties, intent)) return undefined;
 					const venue = venueResult(properties, categories, latitude, longitude);
-					return venue && !isUnsuitableVenue(properties, selectedCategories, groupSize, venue.tags.capacity) ? venue : undefined;
+					return venue && !isUnsuitableVenue(properties, selectedCategories, groupSize, venue.tags.capacity)
+						? { venue, score: similarityScore(properties, intent) } : undefined;
 				})
-				.filter((venue): venue is NormalizedVenue => venue !== undefined)
-				.sort(sortVenueCandidates)
+				.filter((candidate): candidate is { venue: NormalizedVenue; score: number } => candidate !== undefined), sortVenueCandidates)
 				.slice(0, 20);
-			return [type, elements, features] as const;
+			const scores = new Map(features.map((feature) => {
+				const properties = isRecord(feature) ? feature.properties : undefined;
+				return [isRecord(properties) && typeof properties.place_id === "string" ? properties.place_id : "", similarityScore(properties, intent)] as const;
+			}));
+			return [type, elements, features, scores] as const;
 		}));
-		const results = Object.fromEntries(categoryResults) as Record<VenueType, NormalizedVenue[]>;
+		const results = Object.fromEntries(categoryResults.map(([type, elements]) => [type, elements])) as Record<VenueType, NormalizedVenue[]>;
 		for (const type of venueTypes) results[type] ??= [];
 		if (intent.socialGames && types.includes("activities")) {
 			const drinksFeatures = categoryResults.find(([type]) => type === "drinks")?.[2];
 			const barFeatures = drinksFeatures ?? await fetchPlaces(categoriesByType.drinks);
+			const activityScores = categoryResults.find(([type]) => type === "activities")?.[3];
 			const gameBars = barFeatures
 				.map((feature) => {
 					const properties = isRecord(feature) ? feature.properties : undefined;
-					if (!hasSocialGamesEvidence(properties)) return undefined;
+					if (!hasSocialGamesEvidence(properties) || isReferencePlace(properties, intent)) return undefined;
 					const venue = venueResult(properties, categoriesByType.drinks, latitude, longitude);
-					return venue && !isUnsuitableVenue(properties, selectedCategories, groupSize, venue.tags.capacity) ? venue : undefined;
+					return venue && !isUnsuitableVenue(properties, selectedCategories, groupSize, venue.tags.capacity)
+						? { venue, score: similarityScore(properties, intent) } : undefined;
 				})
-				.filter((venue): venue is NormalizedVenue => venue !== undefined);
-			results.activities = [...new Map([...results.activities, ...gameBars].map((venue) => [venue.id, venue])).values()]
-				.sort(sortVenueCandidates)
-				.slice(0, 20);
+				.filter((candidate): candidate is { venue: NormalizedVenue; score: number } => candidate !== undefined);
+			const merged = new Map<string, { venue: NormalizedVenue; score: number }>();
+			for (const venue of results.activities) merged.set(venue.id, { venue, score: activityScores?.get(venue.id) ?? 0 });
+			for (const candidate of gameBars) {
+				const existing = merged.get(candidate.venue.id);
+				merged.set(candidate.venue.id, existing ? { ...existing, score: Math.max(existing.score, candidate.score) } : candidate);
+			}
+			results.activities = rankCandidates([...merged.values()], sortVenueCandidates).slice(0, 20);
 		}
 		return results;
 		});

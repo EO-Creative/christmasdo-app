@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import app from "./index.ts";
 import { parseSearchIntent } from "../shared/search-intent.ts";
+import { AI_DAILY_LIMIT } from "./inference.ts";
 
 const bindings = { GEOAPIFY_API_KEY: "test-api-key" };
 
@@ -24,7 +25,7 @@ class MemoryD1 {
 	first(query, values) {
 		if (query.includes("INSERT INTO ai_daily_usage")) {
 			const count = this.aiUsage.get(values[0]) ?? 0;
-			if (count >= 100) return null;
+			if (count >= values[1]) return null;
 			this.aiUsage.set(values[0], count + 1);
 			return { requests: count + 1 };
 		}
@@ -488,7 +489,8 @@ test("Flight Club-style searches keep Italian food separate and add only evidenc
 		const response = await app.request(`/api/venues?${params}`, {}, bindings);
 		assert.equal(response.status, 200);
 		const { results } = await response.json();
-		assert.deepEqual(results.activities.map((venue) => venue.tags.name), ["Flight Club", "Darts Pub", "Bowling Social"]);
+		// Flight Club is the user's example, so it is excluded; the darts pub ranks first on its OSM darts tag.
+		assert.deepEqual(results.activities.map((venue) => venue.tags.name), ["Darts Pub", "Bowling Social"]);
 		assert.equal(results.activities.filter((venue) => venue.id === "darts-pub").length, 1);
 		assert.deepEqual(results.food.map((venue) => venue.tags.name), ["Italian Kitchen"]);
 		assert.deepEqual(results.drinks, []);
@@ -526,7 +528,8 @@ test("social-game searches reuse the selected Drinks results for evidence-backed
 		const response = await app.request(`/api/venues?${params}`, {}, bindings);
 		assert.equal(response.status, 200);
 		const { results } = await response.json();
-		assert.deepEqual(results.activities.map((venue) => venue.tags.name), ["Bowling Social", "Darts Pub"]);
+		// Ranked like Flight Club: the darts tag beats a nearer bowling alley.
+		assert.deepEqual(results.activities.map((venue) => venue.tags.name), ["Darts Pub", "Bowling Social"]);
 		assert.deepEqual(results.drinks.map((venue) => venue.tags.name), ["Darts Pub"]);
 	});
 	assert.equal(queriedCategories.length, 2);
@@ -632,15 +635,15 @@ test("venue search calculates a distance when the provider omits it", async () =
 test("interpretation endpoint enforces the daily AI cap and falls back without D1", async () => {
 	const database = new MemoryD1();
 	let calls = 0;
-	const AI = { run: async (_model, input) => {
+	const AI = { run: async () => {
 		calls++;
-		return { model: "clef-flash", answers: Object.fromEntries(Object.keys(input.questions).map((id) => [id, { type: "noul", noul: id === "type.food" ? 0.9 : 0 }])) };
+		return { response: { types: ["food"], categories: ["catering.restaurant.italian"], keywords: [], excluded: [], socialGames: false, optionalDrinks: false, referenceVenues: [] } };
 	} };
 	const request = (env) => app.request("/api/interpret", { method: "POST", headers: json, body: JSON.stringify({ prompt: "An Italian dinner" }) }, env);
 	assert.equal((await (await request({ AI })).json()).source, "rules");
-	for (let index = 0; index < 100; index++) assert.equal((await (await request({ AI, DB: database })).json()).source, "ai");
+	for (let index = 0; index < AI_DAILY_LIMIT; index++) assert.equal((await (await request({ AI, DB: database })).json()).source, "ai");
 	assert.equal((await (await request({ AI, DB: database })).json()).source, "rules");
-	assert.equal(calls, 100);
+	assert.equal(calls, AI_DAILY_LIMIT);
 	assert.equal((await app.request("/api/interpret", { method: "POST", headers: json, body: JSON.stringify({ prompt: "x".repeat(501) }) }, { AI, DB: database })).status, 400);
 });
 

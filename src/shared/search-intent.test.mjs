@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { excludedActivityCategories, isSearchIntent, isSearchIntentFilters, parseSearchIntent } from "./search-intent.ts";
+import {
+	describeReferenceVenue, excludedActivityCategories, extractReferenceNames, finalizeIntent, isSearchIntent, isSearchIntentFilters, parseSearchIntent,
+} from "./search-intent.ts";
 
 test("parses the conversational example into supported category searches and caveats", () => {
 	const intent = parseSearchIntent("Indoor sports activities with options for beer and wine at a midrange buget and some Lebanese food");
@@ -148,4 +150,62 @@ test("rejects unsafe or inconsistent client filters and snapshot details", () =>
 		{ ...intent, limitations: ["untrusted text"] },
 		{ ...intent, details: ["bowling alleys", "bowling alleys"] },
 	]) assert.equal(isSearchIntent(candidate), false, JSON.stringify(candidate));
+});
+
+test("extracts example venues from 'like X' phrasing without mistaking ordinary words for venues", () => {
+	const cases = [
+		["Somewhere like Flight Club", ["Flight Club"]],
+		["something similar to dishoom please", ["Dishoom"]],
+		["We liked flight club last time", ["Flight Club"]],
+		["A bar like The Alchemist, then food", ["The Alchemist"]],
+		["Places such as Bounce or Swingers", ["Bounce", "Swingers"]],
+		["We loved Hawksmoor last year, something similar", ["Hawksmoor"]],
+		["I'd like to go bowling", []],
+		["Something like Italian food", []],
+		["somewhere like a pub", []],
+		["It feels like Christmas", []],
+		["Something like that", []],
+		["No Flight Club this year, Italian instead", []],
+	];
+	for (const [prompt, names] of cases) assert.deepEqual(extractReferenceNames(prompt), names, prompt);
+	assert.deepEqual(extractReferenceNames("Like Dishoom, like Hawksmoor, like Gaucho, like Tattu"), ["Dishoom", "Hawksmoor", "Gaucho"]);
+});
+
+test("rules use built-in knowledge of well-known venues and mark the rest as unknown", () => {
+	const dishoom = parseSearchIntent("Somewhere similar to Dishoom");
+	assert.deepEqual(dishoom.types, ["food"]);
+	assert.deepEqual(dishoom.cuisineCategories, ["catering.restaurant.indian"]);
+	assert.equal(dishoom.referenceVenues[0].source, "knowledge");
+	assert.equal(describeReferenceVenue(dishoom.referenceVenues[0]), "Indian restaurants, cocktails");
+
+	const unknown = parseSearchIntent("Somewhere like The Alchemist");
+	assert.deepEqual(unknown.referenceVenues, [{ name: "The Alchemist", source: "unknown", types: [], categories: [], keywords: [] }]);
+	assert.ok(unknown.limitations.some((item) => /could not be identified/i.test(item)));
+	assert.equal(isSearchIntent(unknown), true);
+});
+
+test("recognizes the expanded taxonomy and vibe keywords, respecting exclusions", () => {
+	const intent = parseSearchIntent("Tapas and cocktails at a rooftop bar with live music, then karting. No karaoke, nothing fancy");
+	assert.deepEqual(intent.types, ["activities", "food", "drinks"]);
+	assert.deepEqual(intent.cuisineCategories, ["catering.restaurant.tapas"]);
+	assert.deepEqual(intent.drinkCategories, ["catering.bar"]);
+	assert.deepEqual(intent.activityCategories, ["sport.track"]);
+	assert.deepEqual(intent.keywords, ["cocktails", "rooftop", "live_music", "karting"]);
+	assert.equal(isSearchIntent(intent), true);
+
+	assert.deepEqual(parseSearchIntent("An Irish pub").cuisineCategories, []);
+	assert.deepEqual(parseSearchIntent("Somewhere with karaoke").types, ["drinks"]);
+	assert.deepEqual(parseSearchIntent("Curry night").cuisineCategories, ["catering.restaurant.indian", "catering.restaurant.curry"]);
+	assert.deepEqual(parseSearchIntent("Go clubbing").drinkCategories, ["adult.nightclub"]);
+	assert.equal(parseSearchIntent("Dinner, then clubbing if they want").drinkCategories, undefined);
+});
+
+test("finalizeIntent keeps intents valid when the client edits them", () => {
+	const edited = finalizeIntent({ types: [], activityCategories: ["entertainment.zoo", "made.up"], cuisineCategories: [], drinkCategories: ["catering.taproom"], socialGames: false, keywords: ["gin", "gin"] });
+	assert.deepEqual(edited.types, ["activities", "drinks"]);
+	assert.deepEqual(edited.details, ["zoos", "taprooms and breweries"]);
+	assert.deepEqual(edited.keywords, ["gin"]);
+	assert.equal(isSearchIntent(edited), true);
+	assert.deepEqual(Object.keys(finalizeIntent({ types: [], activityCategories: [], cuisineCategories: [], socialGames: false })).sort(),
+		["activityCategories", "cuisineCategories", "details", "limitations", "socialGames", "types"]);
 });

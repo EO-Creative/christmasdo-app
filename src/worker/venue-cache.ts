@@ -11,7 +11,8 @@ export interface VenueCacheSearch {
 	radiusKm: number;
 	groupSize: number;
 	types: VenueType[];
-	filters: Pick<SearchIntent, "activityCategories" | "cuisineCategories" | "socialGames">;
+	filters: Pick<SearchIntent, "activityCategories" | "cuisineCategories" | "socialGames"> &
+		Partial<Pick<SearchIntent, "drinkCategories" | "keywords" | "referenceVenues">>;
 }
 
 export interface CachedVenue {
@@ -47,9 +48,24 @@ const encoder = new TextEncoder();
 
 function categorySet(value: unknown): string[] | undefined {
 	if (!Array.isArray(value) || value.length > 32 || value.some((category) =>
-		typeof category !== "string" || category.length > 128 || !/^[a-z0-9_]+(?:\.[a-z0-9_]+)*$/.test(category),
+		typeof category !== "string" || category.length > 128 || !/^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/.test(category),
 	)) return undefined;
 	return [...new Set(value as string[])].sort();
+}
+
+/** Example venues affect exclusion and ranking: key on what they are, not on their display order. */
+function referenceKeys(value: unknown): string[] | undefined {
+	if (value === undefined) return [];
+	if (!Array.isArray(value) || value.length > 3) return undefined;
+	const keys: string[] = [];
+	for (const reference of value) {
+		if (!isRecord(reference) || typeof reference.name !== "string" || reference.name.length > 80) return undefined;
+		const categories = categorySet(reference.categories);
+		const keywords = categorySet(reference.keywords);
+		if (!categories || !keywords || (reference.placeId !== undefined && typeof reference.placeId !== "string")) return undefined;
+		keys.push(JSON.stringify([reference.name.toLocaleLowerCase(), reference.source, reference.placeId ?? null, categories, keywords]));
+	}
+	return keys.sort();
 }
 
 export async function venueCacheKey(search: VenueCacheSearch): Promise<string | undefined> {
@@ -62,11 +78,14 @@ export async function venueCacheKey(search: VenueCacheSearch): Promise<string | 
 		!search.filters || typeof search.filters.socialGames !== "boolean") return undefined;
 	const activityCategories = categorySet(search.filters.activityCategories);
 	const cuisineCategories = categorySet(search.filters.cuisineCategories);
-	if (!activityCategories || !cuisineCategories) return undefined;
-	const canonical = JSON.stringify([1, search.latitude, search.longitude, search.radiusKm, search.groupSize,
-		[...search.types].sort(), activityCategories, cuisineCategories, search.filters.socialGames]);
+	const drinkCategories = categorySet(search.filters.drinkCategories ?? []);
+	const keywords = categorySet(search.filters.keywords ?? []);
+	const references = referenceKeys(search.filters.referenceVenues);
+	if (!activityCategories || !cuisineCategories || !drinkCategories || !keywords || !references) return undefined;
+	const canonical = JSON.stringify([2, search.latitude, search.longitude, search.radiusKm, search.groupSize,
+		[...search.types].sort(), activityCategories, cuisineCategories, search.filters.socialGames, drinkCategories, keywords, references]);
 	const digest = await crypto.subtle.digest("SHA-256", encoder.encode(canonical));
-	return `v1:${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+	return `v2:${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

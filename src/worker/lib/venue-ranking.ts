@@ -1,0 +1,50 @@
+/**
+ * Ranks venue candidates by how well they fit the intent's keywords and example venues, and excludes the
+ * example venues themselves. Works on raw Geoapify properties (names + OSM tags in datasource.raw).
+ */
+import type { SearchIntent } from "../../shared/search-intent.ts";
+import { cuisineCategoriesFromTag, placeHasKeyword } from "../../shared/venue-taxonomy.ts";
+import { venueNameMatches } from "./reference-venues.ts";
+import { isRecord } from "./validation.ts";
+
+const KEYWORD_POINTS = 2;
+const SHARED_CATEGORY_POINTS = 3;
+const SHARED_CUISINE_TAG_POINTS = 2;
+
+function placeParts(properties: unknown) {
+	const place = isRecord(properties) ? properties : {};
+	const name = typeof place.name === "string" ? place.name : "";
+	const categories = Array.isArray(place.categories) ? place.categories.filter((item): item is string => typeof item === "string") : [];
+	const raw = isRecord(place.datasource) && isRecord(place.datasource.raw) ? place.datasource.raw : {};
+	const placeId = typeof place.place_id === "string" ? place.place_id : "";
+	return { name, categories, raw, placeId };
+}
+
+/** True for a place that is one of the user's example venues (by Geoapify id, or by name, e.g. every Flight Club). */
+export function isReferencePlace(properties: unknown, intent: Pick<SearchIntent, "referenceVenues">): boolean {
+	const references = intent.referenceVenues ?? [];
+	if (!references.length) return false;
+	const { name, placeId } = placeParts(properties);
+	return references.some((reference) => (reference.placeId && reference.placeId === placeId) || (name && venueNameMatches(name, reference.name)));
+}
+
+/** Higher is a better match. 0 when the intent has no keywords or example venues. */
+export function similarityScore(properties: unknown, intent: Pick<SearchIntent, "keywords" | "referenceVenues">): number {
+	const keywords = intent.keywords ?? [];
+	const references = (intent.referenceVenues ?? []).filter((reference) => reference.source !== "unknown");
+	if (!keywords.length && !references.length) return 0;
+	const { name, categories, raw } = placeParts(properties);
+	let score = keywords.filter((id) => placeHasKeyword(id, name, raw)).length * KEYWORD_POINTS;
+	const cuisines = cuisineCategoriesFromTag(raw.cuisine);
+	for (const reference of references) {
+		const shared = reference.categories.filter((id) => categories.some((category) => category === id || category.startsWith(`${id}.`)));
+		score += Math.min(shared.length, 2) * SHARED_CATEGORY_POINTS;
+		if (cuisines.some((id) => reference.categories.includes(id) && !shared.includes(id))) score += SHARED_CUISINE_TAG_POINTS;
+	}
+	return score;
+}
+
+/** Orders scored candidates: best match first, then the existing order (capacity known, distance, name). */
+export function rankCandidates<T>(candidates: Array<{ venue: T; score: number }>, tieBreak: (first: T, second: T) => number): T[] {
+	return [...candidates].sort((first, second) => second.score - first.score || tieBreak(first.venue, second.venue)).map(({ venue }) => venue);
+}

@@ -82,7 +82,7 @@ test("keys are deterministic, order independent, and contain no credentials", as
 		...search, types: [...search.types].reverse(),
 		filters: { ...search.filters, activityCategories: [...search.filters.activityCategories].reverse() },
 	};
-	assert.match(key, /^v1:[0-9a-f]{64}$/);
+	assert.match(key, /^v2:[0-9a-f]{64}$/);
 	assert.equal(key, await venueCacheKey(reordered));
 	assert.equal(key, await venueCacheKey({ ...search, filters: { ...search.filters, activityCategories: [...search.filters.activityCategories, search.filters.activityCategories[0]] } }));
 	assert.ok(!key.includes("secret"));
