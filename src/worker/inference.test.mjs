@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { isSearchIntent, parseSearchIntent } from "../shared/search-intent.ts";
-import { combineReference, inferSearchIntent, INFERENCE_MODEL, parseModelReading } from "./inference.ts";
+
+test("the model may drop a venue type but not add one the description does not support", async () => {
+	const added = await inferSearchIntent("somewhere like Flight Club", model({ types: ["activities", "food", "drinks"], socialGames: true }));
+	assert.deepEqual(added.intent.types, ["activities"]);
+	const dropped = await inferSearchIntent("Axe throwing and a steak dinner. Nobody drinks", model({ types: ["activities", "food"] }));
+	assert.deepEqual(dropped.intent.types, ["activities", "food"]);
+	const lunch = await inferSearchIntent("A team lunch, no Italian, then karaoke if people fancy it", model({ types: ["food"] }));
+	assert.ok(!(lunch.intent.keywords ?? []).includes("fine_dining"), "'if people fancy it' is not fine dining");
+});
+import { AI_TIMEOUT_MS, combineReference, inferSearchIntent, INFERENCE_MODEL, parseModelReading } from "./inference.ts";
 
 const empty = { types: [], categories: [], keywords: [], excluded: [], socialGames: false, optionalDrinks: false, referenceVenues: [] };
 
@@ -24,6 +33,8 @@ test("makes one structured-output call with the description only in the user mes
 	assert.equal(input.response_format.json_schema.strict, true);
 	assert.equal(input.response_format.json_schema.schema.type, "object");
 	assert.ok(input.response_format.json_schema.schema.required.includes("referenceVenues"));
+	assert.equal(input.max_completion_tokens, 1500);
+	assert.ok(input.messages[0].content.length < 4000, "the system prompt stays lean");
 	assert.ok(!input.messages[0].content.includes(prompt));
 	assert.ok(input.messages[1].content.includes(prompt));
 	assert.equal(result.source, "ai");
@@ -104,12 +115,33 @@ test("drinks mentioned only as an optional later plan are dropped unless the mod
 	assert.deepEqual(wanted.intent.types, ["food", "drinks"]);
 });
 
-test("a specific activity from the model takes precedence over a vague social-games reading", async () => {
-	const { intent } = await inferSearchIntent("Somewhere to knock down some pins", model({
-		types: ["activities"], categories: ["entertainment.bowling_alley"], socialGames: true,
+test("model categories, keywords and social games need evidence in the description", async () => {
+	const guessed = await inferSearchIntent("A team lunch, then somewhere to knock down some pins", model({
+		types: ["activities", "food"], categories: ["entertainment.bowling_alley", "catering.restaurant.beef_bowl"],
+		keywords: ["fine_dining", "karaoke"], socialGames: true,
 	}));
-	assert.equal(intent.socialGames, false);
-	assert.deepEqual(intent.activityCategories, ["entertainment.bowling_alley"]);
+	assert.equal(guessed.source, "ai");
+	assert.deepEqual(guessed.intent.activityCategories, []);
+	assert.deepEqual(guessed.intent.cuisineCategories, []);
+	assert.equal(guessed.intent.keywords, undefined);
+	assert.equal(guessed.intent.socialGames, false);
+
+	const evidenced = await inferSearchIntent("Beef bowls and a sing-along with karaoke", model({
+		types: ["food"], categories: ["catering.restaurant.beef_bowl"], keywords: ["karaoke"],
+	}));
+	assert.deepEqual(evidenced.intent.cuisineCategories, ["catering.restaurant.beef_bowl"]);
+	assert.deepEqual(evidenced.intent.keywords, ["karaoke"]);
+});
+
+test("cuisines may be answered by short name, and a slow model falls back to the rules", async (t) => {
+	const short = await inferSearchIntent("Some tapas", model({ types: ["food"], categories: ["tapas"] }));
+	assert.deepEqual(short.intent.cuisineCategories, ["catering.restaurant.tapas"]);
+
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	t.mock.method(console, "warn", () => {});
+	const pending = inferSearchIntent("Thai food", { run: () => new Promise(() => {}) });
+	t.mock.timers.tick(AI_TIMEOUT_MS);
+	assert.deepEqual(await pending, { intent: parseSearchIntent("Thai food"), source: "rules" });
 });
 
 test("an example venue found nearby is combined with what it is known to be", async () => {

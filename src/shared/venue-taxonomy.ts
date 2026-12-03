@@ -235,7 +235,7 @@ export const vibeKeywords: readonly VibeKeyword[] = Object.freeze([
 	{ id: "vegetarian", label: "vegetarian options", terms: /\b(?:vegetarians?|veggie)\b/i, name: /\b(?:veggie|vegetarian)\b/i, tags: [[/^diet:vegetarian$/, yes]] },
 	{ id: "gluten_free", label: "gluten-free options", terms: /\b(?:gluten[\s-]?free|coeliacs?|celiacs?)\b/i, tags: [[/^diet:gluten_free$/, yes]] },
 	{ id: "halal", label: "halal", terms: /\bhalal\b/i, name: /\bhalal\b/i, tags: [[/^diet:halal$/, yes]] },
-	{ id: "fine_dining", label: "fine dining", terms: /\b(?:fine\s+dining|tasting\s+menus?|michelin|upmarket|upscale|posh|fancy)\b/i, name: /\b(?:fine\s+dining|brasserie|grill\s+room)\b/i, tags: [[/^(?:michelin|stars)$/, /./]] },
+	{ id: "fine_dining", label: "fine dining", terms: /\b(?:fine\s+dining|tasting\s+menus?|michelin|upmarket|upscale|posh|fancy\s+(?:restaurants?|places?|dinner|meal|venue|meal)|somewhere\s+fancy|something\s+fancy)\b/i, name: /\b(?:fine\s+dining|brasserie|grill\s+room)\b/i, tags: [[/^(?:michelin|stars)$/, /./]] },
 	{ id: "bottomless_brunch", label: "bottomless brunch", terms: /\b(?:bottomless|brunch)\b/i, name: /\bbrunch\b/i, tags: [[/^brunch$/, yes]] },
 	{ id: "wheelchair", label: "wheelchair accessible", terms: /\b(?:wheelchairs?|step[\s-]free|disabled\s+access|accessibility)\b/i, tags: [[/^wheelchair$/, /^(?:yes|designated)$/i]] },
 ]);

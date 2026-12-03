@@ -174,6 +174,15 @@ test("extracts example venues from 'like X' phrasing without mistaking ordinary 
 		["something like Secret Santa then drinks", []],
 		["food like Nando's", ["Nando's"]],
 		["Like Dishoom and Italian food", ["Dishoom"]],
+		["We loved our night at Pins and Pints last year, something similar", ["Pins and Pints"]],
+		["We went to The Alchemist last year", ["The Alchemist"]],
+		["We went to Flight Club last year", ["Flight Club"]],
+		["Dinner at Dishoom then drinks", []],
+		["Dinner at Dishoom, or somewhere similar", ["Dishoom"]],
+		["Drinks at The Ivy", []],
+		["Something similar, drinks at Christmas", []],
+		["our night at Leeds was great, same again", []],
+		["We loved Friday drinks", []],
 	];
 	for (const [prompt, names] of cases) assert.deepEqual(extractReferenceNames(prompt), names, prompt);
 	assert.deepEqual(extractReferenceNames("Like Dishoom, like Hawksmoor, like Gaucho, like Tattu"), ["Dishoom", "Hawksmoor", "Gaucho"]);

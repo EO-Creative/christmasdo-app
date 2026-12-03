@@ -325,6 +325,23 @@ export function directlyRequested(prompt: string, id: string): boolean {
 	return Boolean(keyword && requestedMatch(text, keyword.terms));
 }
 
+const evidenceStopWords = new Set(["restaurants", "restaurant", "centres", "centre", "and", "the", "parks", "options", "tracks", "houses"]);
+
+/**
+ * Whether the description gives evidence for a model-suggested category or keyword: its phrase rule matches,
+ * or (categories only) a distinctive word of its label or id appears ("zoo" for zoos, "tapas" for tapas).
+ */
+export function mentionedInDescription(prompt: string, id: string): boolean {
+	if (directlyRequested(prompt, id)) return true;
+	const entry = [...activityTaxonomy, ...cuisineTaxonomy, ...drinkTaxonomy].find((item) => item.id === id);
+	if (!entry) return false;
+	const words = `${entry.label} ${id.slice(id.lastIndexOf(".") + 1)}`.toLocaleLowerCase().split(/[\s_-]+/)
+		.filter((word) => word.length >= 4 && !evidenceStopWords.has(word))
+		.map((word) => word.replace(/(?:ies|es|s)$/, ""));
+	const text = prompt.toLocaleLowerCase();
+	return words.some((word) => word.length >= 3 && new RegExp(`\\b${word.replace(/[^\p{L}\p{N}]/gu, "")}`, "u").test(text));
+}
+
 /** Whether the description itself asks for social games (darts, ping pong, "social games"…). */
 export function socialGamesRequested(prompt: string): boolean {
 	return requestedMatch(prompt.trim(), directSocialGames) || vibeKeywords.some((keyword) => keyword.socialGame && requestedMatch(prompt.trim(), keyword.terms));
@@ -350,7 +367,7 @@ export function excludedTerms(prompt: string): string[] {
 
 // --- Reference venues ("somewhere like X") -------------------------------------------------------------
 
-const referenceTrigger = /\b((?:somewhere|something|someplace|place|places|venue|venues|spot|anywhere|bar|restaurant|pub)\s+)?((?:a\s+(?:bit|little)|kind\s+of|sort\s+of|just|more|really)\s+)?(like|similar\s+to|such\s+as|akin\s+to|in\s+the\s+style\s+of|along\s+the\s+lines\s+of|the\s+same\s+as|same\s+vibe\s+as|the\s+vibe\s+of|reminds?\s+(?:me|us)\s+of|(?:loved|enjoyed|liked)|(?:went|been)\s+to)\s+/gi;
+const referenceTrigger = /\b((?:somewhere|something|someplace|place|places|venue|venues|spot|anywhere|bar|restaurant|pub)\s+)?((?:a\s+(?:bit|little)|kind\s+of|sort\s+of|just|more|really)\s+)?(like|similar\s+to|such\s+as|akin\s+to|in\s+the\s+style\s+of|along\s+the\s+lines\s+of|the\s+same\s+as|same\s+vibe\s+as|the\s+vibe\s+of|reminds?\s+(?:me|us)\s+of|(?:loved|enjoyed|liked)|(?:went|been)\s+to|(?:night|evening|party|do|time|meal|christmas\s+do)\s+at|at)\s+/gi;
 const referenceStop = /[,.;!?()\n]|\s(?:and|or|but|with|for|near|in|on|at|then|so|because|which|that|where|who|last|this|next|again|though|please|plus|maybe|instead|before|after|was|were|is|are|as|if|from|to|we|they|it)\b/i;
 /** "The Crown and Anchor": a capitalised name continues over "and"/"&" when capitalised words follow. */
 const nameContinuation = /^\s(?:and|&)\s+(\p{Lu}[\p{L}\p{N}'’]*(?:\s+\p{Lu}[\p{L}\p{N}'’]*){0,2})(?=$|[\s,.;!?)])/u;
@@ -358,7 +375,7 @@ const verbBeforeLike = /(?:\b(?:would|we|i|they|you|people|everyone|folks|team|g
 const genericReferenceWords = /\b(?:food|foods|restaurants?|places?|bars?|pubs?|clubs?|venues?|spots?|hotels?|night|nights|out|vibes?|style|ones?|cuisine|kind|sort|thing|things|stuff|experience|atmosphere|setting|evening|party|do)\b/gi;
 const nonVenueWords = /^(?:that|this|it|them|those|these|before|usual|ours?|theirs?|what|anything|something|somewhere|everything|everyone|one|the\s+\w+\s+(?:before|last\s+\w+)|last\s+(?:time|year|christmas|week|month)|a|an|some|the|to|me|us|you|him|her|we|i)$/i;
 /** Plans and occasions, not venues ("something like Christmas dinner", "like Secret Santa"). */
-const nonVenuePhrases = /^(?:the\s+)?(?:(?:a\s+)?(?:christmas|xmas|festive|office|work|team|staff|company|leaving|summer|winter)\s+(?:dinner|lunch|meal|party|parties|do|drinks|night|outing|social|celebration|market|jumper|break)s?|secret\s+santa|team[\s-]?building|a\s+(?:meal|night\s+out|knees[\s-]up)|christmas|xmas|new\s+year(?:['’]s)?(?:\s+eve)?|last\s+year(?:['’]s)?(?:\s+\w+)?|before)$/i;
+const nonVenuePhrases = /^(?:the\s+)?(?:(?:a\s+)?(?:christmas|xmas|festive|office|work|team|staff|company|leaving|summer|winter|(?:mon|tues|wednes|thurs|fri|satur|sun)day|weekend|birthday)\s+(?:dinner|lunch|meal|party|parties|do|drinks|night|outing|social|celebration|market|jumper|break)s?|secret\s+santa|team[\s-]?building|a\s+(?:meal|night\s+out|knees[\s-]up)|christmas|xmas|christmas\s+eve|boxing\s+day|easter|new\s+year(?:['’]s)?(?:\s+eve)?|last\s+year(?:['’]s)?(?:\s+\w+)?|before|(?:mon|tues|wednes|thurs|fri|satur|sun)day|january|february|march|april|may|june|july|august|september|october|november|december|work|home|the\s+office|lunchtime|midnight|noon)$/i;
 
 function knownVenueFor(name: string): KnownVenue | undefined {
 	const lower = name.toLocaleLowerCase();
@@ -397,6 +414,12 @@ function isGenericPhrase(phrase: string): boolean {
 		vibeKeywords.some(({ terms }) => covers(terms));
 }
 
+/** "… at X", "… to X", "… in X" (but not "our night at X" or "we went to X"): the venue is where they plan to go. */
+function isPlanMention(before: string): boolean {
+	if (/\b(?:night|evening|party|do|time|meal)\s+at\s+(?:the\s+)?$/i.test(before) || /\b(?:went|been)\s+to\s+(?:the\s+)?$/i.test(before)) return false;
+	return /\b(?:at|to|in)\s+(?:the\s+)?$/i.test(before);
+}
+
 /**
  * Example venue names in a description: well-known venues anywhere ("we liked flight club"), and names after
  * "like", "similar to", "such as" … ("somewhere like The Alchemist"). Generic phrases ("like Italian food",
@@ -409,17 +432,21 @@ export function extractReferenceNames(prompt: string, locationLabel?: string): s
 	const add = (name: string, index: number) => {
 		if (!found.some((item) => referenceKey(item.name) === referenceKey(name))) found.push({ name, index });
 	};
+	const anchoredSimilarity = /\b(?:similar|same|like\s+(?:that|it|this|them)|that\s+kind|that\s+sort)\b/i.test(text);
 	for (const venue of knownVenues) {
 		const match = new RegExp(venue.match.source, "i").exec(text);
-		if (match && requestedMatch(text, venue.match)) add(venue.name, match.index);
+		// "Dinner at Dishoom" is the plan itself, not an example to find alternatives to.
+		if (match && requestedMatch(text, venue.match) && (anchoredSimilarity || !isPlanMention(text.slice(0, match.index)))) add(venue.name, match.index);
 	}
-	const anchoredSimilarity = /\b(?:similar|same|like\s+(?:that|it|this|them)|that\s+kind|that\s+sort)\b/i.test(text);
 	for (const match of text.matchAll(referenceTrigger)) {
 		const [, placeWord, , trigger] = match;
-		const verb = /^(?:loved|enjoyed|liked|went|been)/i.test(trigger);
+		// Past visits ("we loved X", "our night at X", "we went to X") name a favourite; a bare "at X" may be
+		// the plan itself ("dinner at X"), so it only counts when the description asks for something similar.
+		const bareAt = /^at$/i.test(trigger);
+		const verb = /^(?:loved|enjoyed|liked|went|been)/i.test(trigger) || /\sat$/i.test(trigger) || bareAt;
 		const bare = !placeWord && /^like$/i.test(trigger);
 		if (bare && verbBeforeLike.test(text.slice(0, match.index))) continue;
-		if (verb && !anchoredSimilarity) continue;
+		if (bareAt && !anchoredSimilarity) continue;
 		const start = match.index + match[0].length;
 		const rest = text.slice(start, start + 120);
 		const stop = rest.search(referenceStop);
