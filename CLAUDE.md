@@ -28,6 +28,8 @@ src/worker/
   lib/validation.ts               isRecord, isValidUuid, requiredText/optionalText, date/time/lat/lon checks
   lib/party-auth.ts               requireParty/requireAdmin/getMember/requireMember/isAdmin, token hashing
   lib/parties.ts                  PartyRow/PartyMemberRow types, DTO mappers, MAX_PARTY_MEMBERS
+  lib/members.ts                  onAppSql()/isOnApp(): the ONE definition of "on the app" (not a device-less guest)
+  lib/money.ts                    formatPence() for human-readable money in error messages
   lib/geoapify.ts, lib/search-snapshot.ts   venue search internals
   routes/                         one Hono sub-app per area: locations, interpret, venues, searches, parties
   test-support/sqlite-d1.mjs      D1 adapter on node:sqlite for tests (all migrations applied)
@@ -37,6 +39,7 @@ src/react-app/
   styles/components.css           SHARED CLASSES (.card, .btn, .field, .pill, .stat, .alert, …)
   components/                     shared UI: Link, LocationCombobox, CopyLinkField, SiteHeader, Snowfall
   lib/                            api.ts (requestJson), storage.ts (browser id, admin tokens), format.ts, hooks.ts
+                                  (format.ts: formatLongDate/formatShortDate/formatDateTime — use them for every date)
   landing/                        "/" landing + create-party form
   party/                          PartyProvider/party-context (PartyContext), PartyPage, JoinPrompt, Overview, tabs.tsx
   venues/                         VenueFinder (standalone + embedded), VenuesTab, VenuesOverviewCard, map

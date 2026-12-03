@@ -96,7 +96,7 @@ export function InviteTab() {
 					</div>
 					<p className="card-lead">Share it as an image, print it for the office noticeboard, or let people scan the code.</p>
 
-					<article className="invite-card invite-printable" aria-label={`Invite to ${party.name}`}>
+					<article className="invite-feature-card invite-printable" aria-label={`Invite to ${party.name}`}>
 						<div className="invite-card-lights" aria-hidden="true">
 							{Array.from({ length: 7 }, (_, index) => <span key={index} />)}
 						</div>

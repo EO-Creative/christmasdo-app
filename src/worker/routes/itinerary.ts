@@ -8,7 +8,7 @@
  *   PUT    /order            organiser: { ids } — a full permutation of the current items
  *   PATCH  /:itemId          organiser: partial update
  *   DELETE /:itemId          organiser
- *   GET    /calendar.ics     anyone with the link: RFC 5545 calendar; 409 without a date
+ *   GET    /calendar.ics     anyone with the link: RFC 5545 calendar (inline; ?download=1 = attachment); 409 without a date
  */
 import { Hono, type Context } from "hono";
 import type { AppEnv } from "../types.ts";
@@ -243,6 +243,7 @@ itineraryRoutes.get("/calendar.ics", async (c) => {
 	noStore(c);
 	return c.body(ics, 200, {
 		"Content-Type": "text/calendar; charset=utf-8",
-		"Content-Disposition": `inline; filename="${filename}"`,
+		// Inline by default so calendar subscriptions (webcal:) render; ?download=1 forces a file download.
+		"Content-Disposition": `${c.req.query("download") === "1" ? "attachment" : "inline"}; filename="${filename}"`,
 	});
 });

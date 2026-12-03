@@ -10,6 +10,19 @@
 	font-size: var(--text-sm);
 }
 
+/* Inline text button inside a field hint (e.g. "Use the party date"). */
+.santa-link-button {
+	min-height: 0;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--color-primary);
+	font: inherit;
+	font-weight: 600;
+	text-decoration: underline;
+	cursor: pointer;
+}
+
 .santa-status {
 	min-height: 1.3em;
 	color: var(--color-on-primary-soft);

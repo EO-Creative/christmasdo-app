@@ -13,13 +13,14 @@
  */
 import { Hono, type Context } from "hono";
 import type { AppEnv } from "../types.ts";
+import { formatPence } from "../lib/money.ts";
 import { apiError, noStore, readJsonObject, rejectUnknownKeys, requireDb } from "../lib/http.ts";
 import { MAX_PARTY_MEMBERS, type PartyMemberRow, type PartyRow } from "../lib/parties.ts";
 import { getMember, isAdmin, requireAdmin, requireMember, requireParty } from "../lib/party-auth.ts";
 import { isValidUuid, requiredText } from "../lib/validation.ts";
 import {
 	computeBalances, isExpenseCategory, isExpenseSplitMode, isValidAmountPence, MAX_AMOUNT_PENCE, MAX_EXPENSES_PER_PARTY,
-	MAX_PAYMENTS_PER_PARTY, MAX_PLAN_LINES_PER_PARTY, perHead, remainderOffset, settleUp, splitEqually, sumPence, totalsByCategory,
+	MAX_PAYMENTS_PER_PARTY, MAX_PLAN_LINES_PER_PARTY, perHead, perHeadPeople, remainderOffset, settleUp, splitEqually, sumPence, totalsByCategory,
 	type ExpenseCategory, type ExpenseSplitMode, type Share,
 } from "../../shared/budget.ts";
 
@@ -83,6 +84,12 @@ function toPaymentDto(row: PaymentRow) {
 
 const partyIdOf = (c: Context<AppEnv>): string => c.req.param("partyId") ?? "";
 
+interface MemberRsvpRow {
+	id: string;
+	rsvp: string;
+	plus_ones: number;
+}
+
 /** Party members in their stable order (join time, then insertion order) — the order equal-split pennies follow. */
 async function listMemberIds(db: D1Database, partyId: string): Promise<string[]> {
 	const { results } = await db.prepare(
@@ -106,7 +113,7 @@ function parseMemberRef(value: unknown, memberIds: ReadonlySet<string>, label: s
 }
 
 /** Validates an expense body against the party's current members and resolves its shares. */
-function parseExpense(body: Record<string, unknown>, orderedMemberIds: readonly string[], expenseId: string): ExpenseInput {
+function parseExpense(body: Record<string, unknown>, orderedMemberIds: readonly string[], expenseId: string, currency: string): ExpenseInput {
 	rejectUnknownKeys(body, ["description", "amountPence", "category", "paidByMemberId", "splitMode", "memberIds", "shares"]);
 	const memberIds = new Set(orderedMemberIds);
 	const description = requiredText(body.description, "Description", { max: 100 });
@@ -156,7 +163,7 @@ function parseExpense(body: Record<string, unknown>, orderedMemberIds: readonly 
 		}
 		const total = sumPence(shares.map((share) => share.sharePence));
 		if (total !== amountPence) {
-			throw apiError(400, `The shares add up to ${total} pence but the expense is ${amountPence} pence. They must match exactly.`);
+			throw apiError(400, `The shares add up to ${formatPence(total, currency)} but the expense is ${formatPence(amountPence, currency)}. They must match exactly.`);
 		}
 		const order = new Map(orderedMemberIds.map((id, index) => [id, index]));
 		shares.sort((first, second) => (order.get(first.memberId) ?? 0) - (order.get(second.memberId) ?? 0));
@@ -208,7 +215,7 @@ budgetRoutes.get("/", async (c) => {
 	await requireMember(c, party.id);
 	// One batch = one consistent snapshot (separate reads could see an expense without its shares).
 	const [memberRows, expenses, shares, payments, plan] = await db.batch<unknown>([
-		db.prepare("SELECT id FROM party_members WHERE party_id = ? ORDER BY created_at ASC, rowid ASC LIMIT ?")
+		db.prepare("SELECT id, rsvp, plus_ones FROM party_members WHERE party_id = ? ORDER BY created_at ASC, rowid ASC LIMIT ?")
 			.bind(party.id, MAX_PARTY_MEMBERS),
 		db.prepare("SELECT * FROM expenses WHERE party_id = ? ORDER BY created_at DESC, id ASC LIMIT ?")
 			.bind(party.id, MAX_EXPENSES_PER_PARTY),
@@ -219,7 +226,7 @@ budgetRoutes.get("/", async (c) => {
 			.bind(party.id, MAX_PAYMENTS_PER_PARTY),
 		db.prepare("SELECT * FROM budget_plan WHERE party_id = ? ORDER BY created_at ASC, id ASC LIMIT ?")
 			.bind(party.id, MAX_PLAN_LINES_PER_PARTY),
-	]) as [D1Result<Pick<PartyMemberRow, "id">>, D1Result<ExpenseRow>, D1Result<ShareRow>, D1Result<PaymentRow>, D1Result<PlanRow>];
+	]) as [D1Result<MemberRsvpRow>, D1Result<ExpenseRow>, D1Result<ShareRow>, D1Result<PaymentRow>, D1Result<PlanRow>];
 	const memberIds = memberRows.results.map((row) => row.id);
 
 	const sharesByExpense = new Map<string, Share[]>();
@@ -248,19 +255,26 @@ budgetRoutes.get("/", async (c) => {
 	const paymentDtos = payments.results.map(toPaymentDto);
 	const balances = computeBalances(memberIds, expenseDtos, paymentDtos);
 	const spentPence = sumPence(expenseDtos.map((expense) => expense.amountPence));
+	// Per head follows the Guests & RSVP headcount, so the Budget and Guests tabs agree.
+	const headcount = perHeadPeople(memberRows.results.map((row) => ({ rsvp: row.rsvp, plusOnes: row.plus_ones })));
 
 	noStore(c);
 	return c.json({
 		currency: party.currency,
 		budgetPerHeadPence: party.budget_per_head_pence,
 		memberCount: memberIds.length,
+		/** Members whose RSVP is "no": left out of new equal splits by default. */
+		declinedMemberIds: memberRows.results.filter((row) => row.rsvp === "no").map((row) => row.id),
 		expenses: expenseDtos,
 		payments: paymentDtos,
 		balances,
 		settleUp: settleUp(balances),
 		totals: {
 			spentPence,
-			perHeadPence: perHead(spentPence, memberIds.length),
+			perHeadPence: perHead(spentPence, headcount.people),
+			/** Who perHeadPence divides by (see perHeadPeople in src/shared/budget.ts). */
+			perHeadPeople: headcount.people,
+			perHeadBasis: headcount.basis,
 			plannedPence: sumPence(plan.results.map((line) => line.estimated_pence)),
 			byCategory: totalsByCategory(expenseDtos),
 		},
@@ -271,10 +285,11 @@ budgetRoutes.get("/", async (c) => {
 
 budgetRoutes.post("/expenses", async (c) => {
 	const db = requireDb(c);
-	const member = await requireMember(c, partyIdOf(c));
+	const party = await requireParty(c, partyIdOf(c));
+	const member = await requireMember(c, party.id);
 	const body = await readJsonObject(c, { maxBytes: 32_768, invalidMessage: "The expense must be sent as JSON." });
 	const id = crypto.randomUUID();
-	const input = parseExpense(body, await listMemberIds(db, member.party_id), id);
+	const input = parseExpense(body, await listMemberIds(db, member.party_id), id, party.currency);
 	const now = Date.now();
 	const [inserted] = await runBatch(db, [
 		db.prepare(`INSERT INTO expenses (id, party_id, description, amount_pence, paid_by_member_id, category, split_mode,
@@ -294,7 +309,7 @@ budgetRoutes.put("/expenses/:expenseId", async (c) => {
 	const db = requireDb(c);
 	const { party, expense } = await requireEditableExpense(c);
 	const body = await readJsonObject(c, { maxBytes: 32_768, invalidMessage: "The expense must be sent as JSON." });
-	const input = parseExpense(body, await listMemberIds(db, party.id), expense.id);
+	const input = parseExpense(body, await listMemberIds(db, party.id), expense.id, party.currency);
 	const now = Date.now();
 	const [updated] = await runBatch(db, [
 		db.prepare(`UPDATE expenses SET description = ?, amount_pence = ?, paid_by_member_id = ?, category = ?, split_mode = ?,

@@ -397,4 +397,9 @@ export interface SantaStateDto {
 	exclusions: SantaExclusionDto[];
 	/** Organiser only, once drawn (otherwise null). */
 	progress: SantaProgressDto | null;
+	/**
+	 * Party members who aren't on the app yet (organiser-added guests nobody has claimed). They can't
+	 * see a match, so they can't be added until they join from their own device.
+	 */
+	offAppMemberIds: string[];
 }

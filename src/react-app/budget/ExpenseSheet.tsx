@@ -12,6 +12,8 @@ interface ExpenseSheetProps {
 	/** The expense being edited, or undefined to add a new one. */
 	expense?: Expense;
 	currency: string;
+	/** Members whose RSVP is "no": not ticked by default when adding an equal split. */
+	declinedMemberIds?: readonly string[];
 	onClose: () => void;
 	/** Called after a successful save with a short status message. */
 	onSaved: (message: string) => void;
@@ -26,7 +28,7 @@ function parseAmount(text: string, allowZero = false): number | null | undefined
 }
 
 /** Add / edit expense form in a modal sheet (bottom sheet on phones). Mount it only while open. */
-export function ExpenseSheet({ expense, currency, onClose, onSaved }: ExpenseSheetProps) {
+export function ExpenseSheet({ expense, currency, declinedMemberIds = [], onClose, onSaved }: ExpenseSheetProps) {
 	const { api, partyId, members, me } = usePartyContext();
 	const dialogRef = useRef<HTMLDialogElement>(null);
 	const ids = useId();
@@ -40,9 +42,13 @@ export function ExpenseSheet({ expense, currency, onClose, onSaved }: ExpenseShe
 		expense && memberIds.includes(expense.paidByMemberId) ? expense.paidByMemberId : me?.id ?? memberIds[0] ?? "",
 	);
 	const [splitMode, setSplitMode] = useState<ExpenseSplitMode>(expense?.splitMode ?? "equal");
-	const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set(
-		expense ? expense.shares.map((share) => share.memberId).filter((id) => memberIds.includes(id)) : memberIds,
-	));
+	const [selected, setSelected] = useState<ReadonlySet<string>>(() => {
+		if (expense) return new Set(expense.shares.map((share) => share.memberId).filter((id) => memberIds.includes(id)));
+		// New expenses split between everyone who hasn't said no (pending, maybe and yes), or everyone if all said no.
+		const declined = new Set(declinedMemberIds);
+		const notDeclined = memberIds.filter((id) => !declined.has(id));
+		return new Set(notDeclined.length > 0 ? notDeclined : memberIds);
+	});
 	const [exactTexts, setExactTexts] = useState<Record<string, string>>(() => Object.fromEntries(
 		(expense?.splitMode === "exact" ? expense.shares : []).map((share) => [share.memberId, penceToInput(share.sharePence)]),
 	));

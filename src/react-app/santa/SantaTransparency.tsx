@@ -1,15 +1,14 @@
 import type { SantaSettingsDto, SantaStateDto } from "../../shared/secret-santa.ts";
+import { formatTimestamp } from "../lib/format";
 import { usePartyContext } from "../party/party-context";
 
-const timeFormat = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-
-/** "Names drawn 2 times · last Tue 1 Dec, 14:05": public, so a redraw can't happen quietly. */
+/** "Names drawn 2 times · last Tue 1 Dec · 14:05": public, so a redraw can't happen quietly. */
 export function DrawHistory({ settings }: { settings: SantaSettingsDto }) {
 	if (settings.drawCount === 0 || settings.lastDrawnAt === null) return null;
 	const times = settings.drawCount === 1 ? "once" : `${settings.drawCount} times`;
 	return (
 		<p className="santa-history">
-			<span aria-hidden="true">🎩 </span>Names drawn {times} · last {timeFormat.format(new Date(settings.lastDrawnAt))}
+			<span aria-hidden="true">🎩 </span>Names drawn {times} · last {formatTimestamp(settings.lastDrawnAt)}
 			{settings.status === "open" && " (since reset)"}
 		</p>
 	);

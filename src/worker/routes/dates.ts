@@ -14,6 +14,7 @@ import { Hono, type Context } from "hono";
 import type { AppEnv } from "../types.ts";
 import { apiError, noStore, readJsonObject, rejectUnknownKeys, requireDb } from "../lib/http.ts";
 import { getMember, isAdmin, requireAdmin, requireMember, requireParty } from "../lib/party-auth.ts";
+import { onAppSql } from "../lib/members.ts";
 import type { PartyMemberRow, PartyRow } from "../lib/parties.ts";
 import { isValidIsoDate, isValidTime, isValidUuid, optionalText } from "../lib/validation.ts";
 import {
@@ -60,13 +61,14 @@ async function loadView(db: D1Database, partyId: string, myMemberId: string | nu
 		db.prepare("SELECT status, deadline, chosen_option_id FROM date_polls WHERE party_id = ?").bind(partyId),
 		// Both are capped on insert (MAX_DATE_OPTIONS here, MAX_PARTY_MEMBERS on join), so no LIMIT that could hide rows.
 		db.prepare("SELECT id, date, start_time, label FROM date_options WHERE party_id = ? ORDER BY date, start_time").bind(partyId),
-		db.prepare("SELECT id, name FROM party_members WHERE party_id = ? ORDER BY created_at ASC, rowid ASC").bind(partyId),
+		db.prepare(`SELECT id, name, ${onAppSql()} AS on_app FROM party_members WHERE party_id = ? ORDER BY created_at ASC, rowid ASC`).bind(partyId),
 		db.prepare(`SELECT r.option_id, r.member_id, r.answer FROM date_responses r
 			JOIN date_options o ON o.id = r.option_id WHERE o.party_id = ?`).bind(partyId),
 	]);
 	const pollRow = (pollResult.results as DatePollRow[])[0];
 	const members = new Map<string, DatePollMemberAnswers>(
-		(membersResult.results as Pick<PartyMemberRow, "id" | "name">[]).map((row) => [row.id, { id: row.id, name: row.name, answers: {} }]),
+		(membersResult.results as (Pick<PartyMemberRow, "id" | "name"> & { on_app: number })[])
+			.map((row) => [row.id, { id: row.id, name: row.name, answers: {}, onApp: Boolean(row.on_app) }]),
 	);
 	for (const response of responsesResult.results as ResponseRow[]) {
 		const member = members.get(response.member_id);

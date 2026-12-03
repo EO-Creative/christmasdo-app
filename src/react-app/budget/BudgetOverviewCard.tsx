@@ -1,4 +1,4 @@
-import { budgetUsage } from "../../shared/budget.ts";
+import { budgetUsage, perHeadLabel } from "../../shared/budget.ts";
 import { Link } from "../components/Link";
 import { formatMoney } from "../lib/format";
 import { usePartyContext } from "../party/party-context";
@@ -28,7 +28,7 @@ export function BudgetOverviewCard() {
 	const balance = data.balances.find((entry) => entry.memberId === me?.id)?.balancePence ?? 0;
 	const parts = [
 		`${money(totals.spentPence)} spent`,
-		budgetPerHeadPence !== null ? `${money(totals.perHeadPence)}/head of ${money(budgetPerHeadPence)} budget` : `${money(totals.perHeadPence)}/head`,
+		`${money(totals.perHeadPence)} ${perHeadLabel(totals.perHeadBasis)}${budgetPerHeadPence !== null ? ` of ${money(budgetPerHeadPence)} budget` : ""}`,
 		...(me ? [balance < 0 ? `you owe ${money(-balance)}` : balance > 0 ? `you’re owed ${money(balance)}` : "you’re all square"] : []),
 	];
 

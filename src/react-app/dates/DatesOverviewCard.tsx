@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { deadlineCountdown, formatPollDate, type DatePollView } from "../../shared/date-poll.ts";
+import { deadlineCountdown, type DatePollView } from "../../shared/date-poll.ts";
 import { Link } from "../components/Link";
 import { errorMessage } from "../lib/api";
+import { formatShortDate } from "../lib/format";
 import { useNow } from "../lib/hooks";
 import { usePartyContext } from "../party/party-context";
 import { datesPath } from "./date-poll-client";
@@ -32,7 +33,7 @@ export function DatesOverviewCard() {
 	if (chosen) {
 		return (
 			<div className="dates-glance">
-				<p className="dates-glance-locked">Date locked: <strong>{formatPollDate(chosen.date)}</strong> <span aria-hidden="true">🎉</span></p>
+				<p className="dates-glance-locked">Date locked: <strong>{formatShortDate(chosen.date)}</strong> <span aria-hidden="true">🎉</span></p>
 				<p className="glance-muted">{chosen.counts.yes} can make it{chosen.counts.maybe > 0 && `, ${chosen.counts.maybe} maybe`}.</p>
 			</div>
 		);
@@ -55,7 +56,7 @@ export function DatesOverviewCard() {
 		<div className="dates-glance">
 			<p>
 				<strong>{statusText}</strong> · {view.respondedCount} of {view.memberCount} replied
-				{best.length > 0 && <> · Best so far <strong>{formatPollDate(best[0].date)}</strong>{best.length > 1 && ` (+${best.length - 1} tied)`}</>}
+				{best.length > 0 && <> · Best so far <strong>{formatShortDate(best[0].date)}</strong>{best.length > 1 && ` (+${best.length - 1} tied)`}</>}
 			</p>
 			{view.poll.status === "open" && view.poll.deadline !== null && (
 				<p className="glance-muted"><span aria-hidden="true">⏳ </span>{deadlineCountdown(view.poll.deadline, now.getTime())}</p>

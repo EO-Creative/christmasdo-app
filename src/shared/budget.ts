@@ -215,6 +215,35 @@ export function budgetUsage(actualPence: number, budgetPence: number | null): { 
 	return { percent, level };
 }
 
+/**
+ * Who "per head" divides by:
+ * - "coming": the Guests & RSVP headcount (RSVP yes plus their plus-ones), the same figure the Guests tab shows;
+ * - "notDeclined": nobody has said yes yet, so everyone who hasn't said no (pending, maybe, yes);
+ * - "members": everyone has said no (or there are no RSVPs at all), so every member.
+ */
+export type PerHeadBasis = "coming" | "notDeclined" | "members";
+
+export function perHeadPeople(members: readonly { rsvp: string; plusOnes: number }[]): { people: number; basis: PerHeadBasis } {
+	const coming = members.reduce((total, member) => total + (member.rsvp === "yes" ? 1 + member.plusOnes : 0), 0);
+	if (coming > 0) return { people: coming, basis: "coming" };
+	const notDeclined = members.filter((member) => member.rsvp !== "no").length;
+	if (notDeclined > 0) return { people: notDeclined, basis: "notDeclined" };
+	return { people: members.length, basis: "members" };
+}
+
+/** "per person coming" / "per person invited" / "per head", for labels next to the per-head figure. */
+export function perHeadLabel(basis: PerHeadBasis): string {
+	return basis === "coming" ? "per person coming" : basis === "notDeclined" ? "per person invited" : "per head";
+}
+
+/** "across 12 people coming (RSVP yes + plus-ones)" style explanation of the divisor. */
+export function perHeadBasisText(people: number, basis: PerHeadBasis): string {
+	const noun = people === 1 ? "person" : "people";
+	if (basis === "coming") return `across ${people} ${noun} coming (RSVP yes + plus-ones)`;
+	if (basis === "notDeclined") return `across ${people} ${noun} who haven’t said no (no RSVP yeses yet)`;
+	return `across ${people} ${noun}`;
+}
+
 /** Integer division rounded half-up, for "per head" figures. Returns 0 for no people. */
 export function perHead(totalPence: number, people: number): number {
 	if (people <= 0) return 0;

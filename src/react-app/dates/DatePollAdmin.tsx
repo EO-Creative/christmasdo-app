@@ -1,9 +1,10 @@
 import { useId, useMemo, useState, type FormEvent } from "react";
 import {
-	datesForWeekdays, formatPollDate, formatPollDateLong, isPastIsoDate, MAX_DATE_OPTION_LABEL, MONTH_LONG, WEEKDAY_LONG, WEEKDAY_SHORT,
+	datesForWeekdays, isPastIsoDate, MAX_DATE_OPTION_LABEL, MONTH_LONG, WEEKDAY_LONG, WEEKDAY_SHORT,
 	type DatePollOption, type DatePollView,
 } from "../../shared/date-poll.ts";
 import { errorMessage } from "../lib/api";
+import { formatLongDate, formatShortDate } from "../lib/format";
 import { usePartyContext } from "../party/party-context";
 import { datesPath, describeOptionTime, fromDateTimeLocal, toDateTimeLocal } from "./date-poll-client";
 
@@ -46,18 +47,18 @@ export function DatePollAdmin({ view, today, perform }: AdminProps) {
 			method: "POST",
 			json: { ...(dates.length === 1 ? { date: dates[0] } : { dates }), startTime: startTime || null, label: label.trim() || null },
 		}),
-		dates.length === 1 ? `Added ${formatPollDate(dates[0])}.` : `Added ${dates.length} dates.`);
+		dates.length === 1 ? `Added ${formatShortDate(dates[0])}.` : `Added ${dates.length} dates.`);
 
 	const removeOption = (option: DatePollOption) => {
 		const replies = option.counts.yes + option.counts.maybe + option.counts.no;
-		if (replies > 0 && !window.confirm(`Remove ${formatPollDate(option.date)}? ${replies} ${replies === 1 ? "reply" : "replies"} for it will be lost.`)) return;
+		if (replies > 0 && !window.confirm(`Remove ${formatShortDate(option.date)}? ${replies} ${replies === 1 ? "reply" : "replies"} for it will be lost.`)) return;
 		void run(`remove:${option.id}`, () => api<DatePollView>(`${datesPath(partyId)}/options/${option.id}`, { method: "DELETE" }),
-			`Removed ${formatPollDate(option.date)}.`);
+			`Removed ${formatShortDate(option.date)}.`);
 	};
 
 	const lockIn = async (option: DatePollOption) => {
 		const ok = await run(`lock:${option.id}`, () => api<DatePollView>(`${datesPath(partyId)}/lock`, { method: "POST", json: { optionId: option.id } }),
-			`Locked in ${formatPollDateLong(option.date)}. The countdown has started!`);
+			`Locked in ${formatLongDate(option.date)}. The countdown has started!`);
 		if (ok) await refresh();
 	};
 
@@ -236,7 +237,7 @@ function QuickAddForm({ view, today, disabled, onAdd }: {
 							return (
 								<label key={date} className={already ? "dates-chip is-added" : "dates-chip"}>
 									<input type="checkbox" checked={already || !excluded.has(date)} disabled={already} onChange={() => toggleDate(date)} />
-									<span>{formatPollDate(date)}{already && <span className="visually-hidden"> (already in the poll)</span>}</span>
+									<span>{formatShortDate(date)}{already && <span className="visually-hidden"> (already in the poll)</span>}</span>
 								</label>
 							);
 						})}
@@ -321,7 +322,7 @@ function RankedOptions({ view, today, busy, onLock, onRemove }: {
 							<div className="dates-ranked-info">
 								<span className="dates-ranked-rank"><span className="visually-hidden">Rank </span>{option.rank}</span>
 								<span>
-									<strong>{formatPollDate(option.date)}</strong>
+									<strong>{formatShortDate(option.date)}</strong>
 									{describeOptionTime(option) && <span className="dates-ranked-meta"> · {describeOptionTime(option)}</span>}
 									<span className="dates-ranked-meta"> · ✓ {option.counts.yes} ~ {option.counts.maybe} ✗ {option.counts.no}</span>
 									{option.worksForEveryone && <span className="pill pill-primary">Works for everyone</span>}
@@ -330,8 +331,8 @@ function RankedOptions({ view, today, busy, onLock, onRemove }: {
 								</span>
 							</div>
 							{confirming === option.id ? (
-								<div className="dates-confirm" role="group" aria-label={`Confirm ${formatPollDate(option.date)}`}>
-									<p>Lock in <strong>{formatPollDateLong(option.date)}</strong>?{past && " It’s in the past!"} This closes the poll and sets the party date.</p>
+								<div className="dates-confirm" role="group" aria-label={`Confirm ${formatShortDate(option.date)}`}>
+									<p>Lock in <strong>{formatLongDate(option.date)}</strong>?{past && " It’s in the past!"} This closes the poll and sets the party date.</p>
 									<div className="cluster">
 										<button type="button" className="btn btn-festive btn-sm" disabled={busy !== ""} autoFocus
 											onClick={() => { void onLock(option).then(() => setConfirming("")); }}>
@@ -349,7 +350,7 @@ function RankedOptions({ view, today, busy, onLock, onRemove }: {
 									)}
 									{!chosen && (
 										<button type="button" className="btn btn-ghost btn-sm" disabled={busy !== ""} onClick={() => onRemove(option)}
-											aria-label={`Remove ${formatPollDate(option.date)}${option.startTime ? ` at ${option.startTime}` : ""}`}>
+											aria-label={`Remove ${formatShortDate(option.date)}${option.startTime ? ` at ${option.startTime}` : ""}`}>
 											Remove
 										</button>
 									)}

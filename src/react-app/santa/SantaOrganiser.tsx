@@ -1,7 +1,7 @@
 import { useId, useState, type FormEvent } from "react";
 import { SANTA_MIN_PARTICIPANTS, SANTA_MIN_PARTNERS, SANTA_NOTES_MAX, type SantaStateDto } from "../../shared/secret-santa.ts";
 import { errorMessage } from "../lib/api";
-import { currencySymbol, parseMoneyToPence, penceToInput } from "../lib/format";
+import { currencySymbol, formatShortDate, parseMoneyToPence, penceToInput } from "../lib/format";
 import type { PartyApiInit } from "../party/party-context";
 import { usePartyContext } from "../party/party-context";
 
@@ -158,7 +158,15 @@ function SettingsCard({ state, mutate }: SantaOrganiserProps) {
 					<div className="field">
 						<label htmlFor={`${id}-date`}>Gift swap date <span className="optional">(optional)</span></label>
 						<input id={`${id}-date`} className="input" type="date" value={date} min="2000-01-01" max="2100-12-31"
-							onChange={(event) => setDate(event.target.value)} />
+							onChange={(event) => setDate(event.target.value)} aria-describedby={party.eventDate ? `${id}-date-hint` : undefined} />
+						{party.eventDate && (
+							<p className="field-hint" id={`${id}-date-hint`}>
+								{date && date !== party.eventDate ? (
+									<>Party day is {formatShortDate(party.eventDate)}.{" "}
+										<button type="button" className="santa-link-button" onClick={() => setDate(party.eventDate ?? "")}>Use the party date</button></>
+								) : date ? "Swapping on the party day." : `Leave blank to swap at the party (${formatShortDate(party.eventDate)}).`}
+							</p>
+						)}
 					</div>
 				</div>
 				<div className="field">
@@ -187,9 +195,8 @@ function ExclusionsCard({ state, mutate }: SantaOrganiserProps) {
 	const drawn = state.settings.status === "drawn";
 	const exclusions = state.exclusions;
 	const nameOf = (memberId: string) => members.find((member) => member.id === memberId)?.name ?? "Someone";
-	// Participants first (most relevant), then everyone else, so couples can be set up before joining.
-	const participantIds = new Set(state.participants.map((participant) => participant.memberId));
-	const options = [...members].sort((a, b) => Number(participantIds.has(b.id)) - Number(participantIds.has(a.id)));
+	// Only people taking part can be drawn, so only they can be kept apart.
+	const options = state.participants.map((participant) => ({ id: participant.memberId, name: participant.name }));
 
 	const add = async (event: FormEvent<HTMLFormElement>) => {
 		event.preventDefault();
@@ -239,7 +246,9 @@ function ExclusionsCard({ state, mutate }: SantaOrganiserProps) {
 					))}
 				</ul>
 			) : <p className="santa-muted">No pairs yet. Anyone can draw anyone.</p>}
-			{drawn ? <p className="field-hint">Reset the draw to change these.</p> : (
+			{drawn ? <p className="field-hint">Reset the draw to change these.</p> : options.length < 2 ? (
+				<p className="field-hint">Once at least two people have joined, you can pick pairs to keep apart.</p>
+			) : (
 				<form className="santa-pair-form" onSubmit={add}>
 					<div className="field">
 						<label htmlFor={`${id}-a`}>Person</label>

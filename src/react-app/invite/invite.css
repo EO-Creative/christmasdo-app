@@ -37,7 +37,7 @@
 
 /* ---------- The invite card ---------- */
 
-.invite-card {
+.invite-feature-card {
 	position: relative;
 	display: grid;
 	justify-items: center;
@@ -54,7 +54,7 @@
 	isolation: isolate;
 }
 
-.invite-card::after {
+.invite-feature-card::after {
 	position: absolute;
 	inset: var(--space-3);
 	z-index: -1;

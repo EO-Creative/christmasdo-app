@@ -1,9 +1,10 @@
 import { useMemo } from "react";
 import {
-	buildDatePollView, deadlineCountdown, formatPollDate, formatPollDateLong, isPastIsoDate, localIsoDate, nextDateAnswer,
+	buildDatePollView, deadlineCountdown, isPastIsoDate, localIsoDate, nextDateAnswer,
 	type DateAnswer, type DatePollOption, type DatePollView,
 } from "../../shared/date-poll.ts";
 import { Link } from "../components/Link";
+import { formatLongDate, formatShortDate, formatTimestamp } from "../lib/format";
 import { useMediaQuery, useNow } from "../lib/hooks";
 import { usePartyContext } from "../party/party-context";
 import { DatePollAdmin } from "./DatePollAdmin";
@@ -68,7 +69,7 @@ export function DatesTab() {
 				<div className="dates-summary">
 					<p>
 						<strong>{view.respondedCount} of {view.memberCount}</strong> {view.memberCount === 1 ? "person has" : "people have"} replied
-						{best.length > 0 && !chosen && <> · Best so far <strong>{best.map((option) => formatPollDate(option.date)).join(" or ")}</strong></>}
+						{best.length > 0 && !chosen && <> · Best so far <strong>{best.map((option) => formatShortDate(option.date)).join(" or ")}</strong></>}
 					</p>
 					{view.pending.length > 0 && view.options.length > 0 && !chosen && (
 						<p className="dates-pending">Still waiting on {joinNames(view.pending.map((member) => member.name))}.</p>
@@ -77,7 +78,7 @@ export function DatesTab() {
 				{canAnswer && view.options.length > 0 && myCount < view.options.length && (
 					<p className="dates-nudge">
 						<span aria-hidden="true">✍️ </span>You’ve answered {myCount} of {view.options.length} dates.
-						{unanswered.length > 0 && unanswered.length < view.options.length && <> Next up: {formatPollDate(unanswered[0].date)}.</>}
+						{unanswered.length > 0 && unanswered.length < view.options.length && <> Next up: {formatShortDate(unanswered[0].date)}.</>}
 					</p>
 				)}
 				<SaveStatus save={save} onRetry={() => void flush()} />
@@ -108,7 +109,7 @@ function PollStatusPill({ view, now }: { view: DatePollView; now: number }) {
 	if (view.poll.deadline !== null) {
 		const label = deadlineCountdown(view.poll.deadline, now);
 		return (
-			<span className={now > view.poll.deadline ? "pill" : "pill pill-festive"} title={new Date(view.poll.deadline).toLocaleString()}>
+			<span className={now > view.poll.deadline ? "pill" : "pill pill-festive"} title={formatTimestamp(view.poll.deadline)}>
 				<span aria-hidden="true">⏳ </span>{label}
 			</span>
 		);
@@ -139,7 +140,7 @@ function LockedBanner({ option, overviewHref }: { option: DatePollOption; overvi
 			</div>
 			<p className="dates-locked-emoji" aria-hidden="true">🎉</p>
 			<p className="eyebrow">It’s a date!</p>
-			<h2 id="dates-locked-heading">{formatPollDateLong(option.date)}</h2>
+			<h2 id="dates-locked-heading">{formatLongDate(option.date)}</h2>
 			<p className="dates-locked-meta">
 				{describeOptionTime(option) && `${describeOptionTime(option)} · `}
 				{option.counts.yes} can make it{option.counts.maybe > 0 && `, ${option.counts.maybe} maybe`}.
@@ -181,7 +182,7 @@ function AnswerToggle({ option, answer, disabled, onAnswer, size = "md" }: {
 			<span className="dates-toggle-symbol" aria-hidden="true">{answer ? answerSymbols[answer] : "?"}</span>
 			<span className="dates-toggle-text">{answer ? answerLabels[answer] : "Reply"}</span>
 			<span className="visually-hidden">
-				{`, ${formatPollDateLong(option.date)}${option.startTime ? ` at ${option.startTime}` : ""}`}
+				{`, ${formatLongDate(option.date)}${option.startTime ? ` at ${option.startTime}` : ""}`}
 				{!answer && " (not answered yet)"}
 			</span>
 		</button>
@@ -233,7 +234,7 @@ function AvailabilityCards({ view, today, canAnswer, onAnswer }: GridProps) {
 		<ul className="dates-cards" aria-label="Candidate dates">
 			{view.options.map((option) => {
 				const chosen = option.id === view.poll.chosenOptionId;
-				const [weekday, day, month] = formatPollDate(option.date).split(" ");
+				const [weekday, day, month] = formatShortDate(option.date).split(" ");
 				const classes = ["dates-card", option.best && !view.poll.chosenOptionId ? "is-best" : "", chosen ? "is-chosen" : ""].filter(Boolean).join(" ");
 				return (
 					<li key={option.id} className={classes}>
@@ -245,7 +246,7 @@ function AvailabilityCards({ view, today, canAnswer, onAnswer }: GridProps) {
 								<span className="dates-calendar-weekday">{weekday}</span>
 							</div>
 							<div className="dates-card-body">
-								<h3 className="dates-card-title">{formatPollDate(option.date)}</h3>
+								<h3 className="dates-card-title">{formatShortDate(option.date)}</h3>
 								{(option.startTime || option.label) && <p className="dates-card-meta">{describeOptionTime(option)}</p>}
 								<OptionBadges option={option} today={today} chosen={chosen} />
 								<Tally option={option} />
@@ -286,7 +287,7 @@ function AvailabilityMatrix({ view, today, canAnswer, onAnswer }: GridProps) {
 						{view.options.map((option) => {
 							const chosen = option.id === view.poll.chosenOptionId;
 							const best = option.best && !view.poll.chosenOptionId;
-							const [weekday, day, month] = formatPollDate(option.date).split(" ");
+							const [weekday, day, month] = formatShortDate(option.date).split(" ");
 							return (
 								<th key={option.id} scope="col" className={["dates-matrix-date", best ? "is-best" : "", chosen ? "is-chosen" : ""].filter(Boolean).join(" ")}>
 									<span className="dates-calendar" aria-hidden="true">
@@ -295,7 +296,7 @@ function AvailabilityMatrix({ view, today, canAnswer, onAnswer }: GridProps) {
 										<span className="dates-calendar-weekday">{weekday}</span>
 									</span>
 									{best && <span className="dates-ribbon"><span aria-hidden="true">★ </span>Best</span>}
-									<span className="visually-hidden">{formatPollDateLong(option.date)}</span>
+									<span className="visually-hidden">{formatLongDate(option.date)}</span>
 									{(option.startTime || option.label) && <span className="dates-matrix-meta">{describeOptionTime(option)}</span>}
 									<OptionBadges option={option} today={today} chosen={chosen} />
 								</th>

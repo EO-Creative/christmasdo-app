@@ -1,4 +1,12 @@
-/** Pure formatting helpers (no DOM), unit-tested in format.test.mjs. */
+/**
+ * Pure formatting helpers (no DOM), unit-tested in format.test.mjs.
+ *
+ * Dates: every party date in the app goes through formatLongDate / formatShortDate / formatDateTime so
+ * they read the same everywhere ("Friday 11 December 2026", "Fri 11 Dec", "Friday 11 December 2026 · 19:00").
+ * They never depend on the viewer's locale or time zone (a `YYYY-MM-DD` is a calendar date, not an instant).
+ * Uppercase eyebrows are done in CSS (text-transform), never by changing the format.
+ */
+import { formatPollDate, formatPollDateLong, MONTH_SHORT, WEEKDAY_SHORT } from "../../shared/date-poll.ts";
 
 const isoDatePattern = /^(\d{4})-(\d{2})-(\d{2})$/;
 
@@ -15,16 +23,26 @@ export function toIsoDate(date: Date): string {
 	return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
-/** "Friday 18 December 2026" */
-export function formatLongDate(value: string, locale = "en-GB"): string {
-	const date = parseIsoDate(value);
-	return date ? date.toLocaleDateString(locale, { weekday: "long", day: "numeric", month: "long", year: "numeric" }) : value;
+/** "Friday 18 December 2026" (returns the input unchanged when it isn't a valid `YYYY-MM-DD`). */
+export function formatLongDate(value: string): string {
+	return formatPollDateLong(value);
 }
 
-/** "Fri 18 Dec" */
-export function formatShortDate(value: string, locale = "en-GB"): string {
-	const date = parseIsoDate(value);
-	return date ? date.toLocaleDateString(locale, { weekday: "short", day: "numeric", month: "short" }) : value;
+/** "Fri 18 Dec" (returns the input unchanged when it isn't a valid `YYYY-MM-DD`). */
+export function formatShortDate(value: string): string {
+	return formatPollDate(value);
+}
+
+/** "Friday 18 December 2026 · 19:00", or just the long date without a time. */
+export function formatDateTime(value: string, time?: string | null): string {
+	return time ? `${formatLongDate(value)} · ${time}` : formatLongDate(value);
+}
+
+/** A moment (epoch ms) in the viewer's time zone: "Fri 18 Dec · 19:05". */
+export function formatTimestamp(epochMs: number): string {
+	const date = new Date(epochMs);
+	const time = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+	return `${WEEKDAY_SHORT[date.getDay()]} ${date.getDate()} ${MONTH_SHORT[date.getMonth()]} · ${time}`;
 }
 
 /** Whole calendar days from `now` (local) until the event date; negative once it has passed. */

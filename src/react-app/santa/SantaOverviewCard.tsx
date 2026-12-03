@@ -20,7 +20,7 @@ export function SantaOverviewCard() {
 	if (drawn && myMatch && !myMatch.revealed) next = { text: "You’re someone’s Santa!", action: "Tap to reveal", festive: true };
 	else if (drawn && myMatch?.revealed) next = { text: "You’ve opened your match. Mum’s the word 🤫" };
 	else if (drawn) next = { text: me.participating ? "Your match left the party. The organiser can redraw." : "Names are drawn. You’re sitting this one out." };
-	else if (!me.participating) next = { text: "Joining is open.", action: "Count me in", festive: true };
+	else if (!me.participating) next = { text: "Fancy a gift swap? Join in.", action: "Count me in", festive: true };
 	else if (!me.wishlist) next = { text: "You’re in. Help your Santa out:", action: "Write a wishlist" };
 	else if (isAdmin && participants.length >= SANTA_MIN_PARTICIPANTS) next = { text: "Everyone ready?", action: "Draw names" };
 	else next = { text: "You’re in, wishlist written. Waiting for the draw." };

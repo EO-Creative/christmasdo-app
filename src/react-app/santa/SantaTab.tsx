@@ -38,7 +38,8 @@ function SantaContent({ state, mutate }: { state: SantaStateDto; mutate: ReturnT
 				<p className="alert alert-info">Names have been drawn and you’re not in this one. If you’d like to join, ask the organiser to reset the draw.</p>
 			)}
 			<div className="santa-layout">
-				<SantaParticipants state={state} mutate={mutate} />
+				{/* Re-keyed on every draw/reset so a stale error from before (e.g. a failed add) doesn't linger. */}
+				<SantaParticipants key={`${state.settings.status}-${state.settings.drawCount}`} state={state} mutate={mutate} />
 				{participating && (
 					<SantaWishlist state={state}
 						save={(wishlist) => mutate("/wishlist", { method: "PUT", json: { wishlist } })} />
@@ -84,7 +85,10 @@ function SantaParticipants({ state, mutate }: { state: SantaStateDto; mutate: Re
 	const [error, setError] = useState("");
 	const drawn = state.settings.status === "drawn";
 	const participantIds = new Set(state.participants.map((participant) => participant.memberId));
-	const others = members.filter((member) => !participantIds.has(member.id) && member.id !== me.id);
+	// Organiser-added guests who haven't joined on their own device can't see a match, so they can't be added.
+	const offApp = new Set(state.offAppMemberIds);
+	const others = members.filter((member) => !participantIds.has(member.id) && member.id !== me.id && !offApp.has(member.id));
+	const offAppCount = members.filter((member) => offApp.has(member.id) && !participantIds.has(member.id)).length;
 
 	const act = async (memberId: string, action: "join" | "leave" | "add" | "remove", name: string) => {
 		setBusyId(memberId);
@@ -166,6 +170,11 @@ function SantaParticipants({ state, mutate }: { state: SantaStateDto; mutate: Re
 						))}
 					</ul>
 				</details>
+			)}
+			{isAdmin && !drawn && offAppCount > 0 && (
+				<p className="field-hint">
+					{offAppCount === 1 ? "1 guest isn’t" : `${offAppCount} guests aren’t`} on the app yet. They can join Secret Santa once they open the invite link and claim their name.
+				</p>
 			)}
 			{drawn && <p className="field-hint">The draw is done, so the list is locked.</p>}
 			{!isAdmin && <KeptApart state={state} />}

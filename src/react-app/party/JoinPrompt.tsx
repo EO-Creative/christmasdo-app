@@ -1,7 +1,7 @@
 import { useId, useState, type FormEvent } from "react";
 import { ClaimGuestPicker } from "../guests/ClaimGuestPicker";
 import { errorMessage } from "../lib/api";
-import { formatLongDate, formatMoney } from "../lib/format";
+import { formatDateTime, formatMoney } from "../lib/format";
 import { usePartyContext } from "./party-context";
 
 /** Shown instead of the tabs until this browser joins the party. */
@@ -31,7 +31,7 @@ export function JoinPrompt() {
 			<p className="eyebrow">{isAdmin ? "Organiser access on this device" : "You’re invited"}</p>
 			<h2 id="join-heading">Join {party.name}</h2>
 			<ul className="join-facts">
-				{party.eventDate && <li><span aria-hidden="true">📅</span> {formatLongDate(party.eventDate)}{party.startTime && `, ${party.startTime}`}</li>}
+				{party.eventDate && <li><span aria-hidden="true">📅</span> {formatDateTime(party.eventDate, party.startTime)}</li>}
 				{party.areaLabel && <li><span aria-hidden="true">📍</span> {party.areaLabel}</li>}
 				{party.budgetPerHeadPence !== null && <li><span aria-hidden="true">💷</span> About {formatMoney(party.budgetPerHeadPence, party.currency)} per head</li>}
 			</ul>

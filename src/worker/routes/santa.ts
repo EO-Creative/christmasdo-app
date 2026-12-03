@@ -23,6 +23,7 @@ import { Hono, type Context } from "hono";
 import type { AppEnv } from "../types.ts";
 import { apiError, noStore, readJsonObject, rejectUnknownKeys, requireDb } from "../lib/http.ts";
 import { getMember, isAdmin, requireAdmin, requireParty } from "../lib/party-auth.ts";
+import { isOnApp, onAppSql } from "../lib/members.ts";
 import type { PartyMemberRow, PartyRow } from "../lib/parties.ts";
 import { isValidIsoDate, isValidUuid, optionalText } from "../lib/validation.ts";
 import {
@@ -109,7 +110,7 @@ async function loadPartyMember(db: D1Database, partyId: string, memberId: string
 /** Builds the caller-specific state. Never includes anyone else's match. */
 async function buildState(db: D1Database, viewer: Viewer): Promise<SantaStateDto> {
 	const partyId = viewer.party.id;
-	const [settings, participantResult, exclusionResult, coverage] = await Promise.all([
+	const [settings, participantResult, exclusionResult, coverage, offAppResult] = await Promise.all([
 		loadSettings(db, partyId),
 		db.prepare(`
 			SELECT p.member_id, m.name, p.wishlist, p.joined_at,
@@ -129,6 +130,9 @@ async function buildState(db: D1Database, viewer: Viewer): Promise<SantaStateDto
 					AND EXISTS (SELECT 1 FROM santa_participants r WHERE r.party_id = a.party_id AND r.member_id = a.receiver_member_id)) AS valid
 			FROM santa_assignments a WHERE a.party_id = ?
 		`).bind(partyId).first<{ total: number; valid: number | null }>(),
+		// Capped by MAX_PARTY_MEMBERS on insert.
+		db.prepare(`SELECT m.id FROM party_members m WHERE m.party_id = ? AND NOT ${onAppSql("m")} ORDER BY m.created_at ASC, m.rowid ASC`)
+			.bind(partyId).all<{ id: string }>(),
 	]);
 	const participants = participantResult.results;
 	const drawn = settings.status === "drawn";
@@ -186,6 +190,7 @@ async function buildState(db: D1Database, viewer: Viewer): Promise<SantaStateDto
 						.map((row) => ({ memberId: row.member_id, name: row.name })),
 			}
 			: null,
+		offAppMemberIds: offAppResult.results.map((row) => row.id),
 	};
 }
 
@@ -239,7 +244,7 @@ santaRoutes.post("/participants", async (c) => {
 	const targetId = body.memberId === undefined ? requireJoinedMember(viewer).id : parseMemberId(body.memberId);
 	if (targetId !== viewer.member?.id && !viewer.admin) throw apiError(403, "Only the organiser can add other people.");
 	const target = await loadPartyMember(db, viewer.party.id, targetId);
-	if (!target.browser_id) {
+	if (!isOnApp(target)) {
 		throw apiError(409, `${target.name} hasn’t joined the party on their own device yet, so they couldn’t see their match.`);
 	}
 

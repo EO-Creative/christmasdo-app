@@ -369,3 +369,20 @@ test("settings writes only touch the columns they change; reopening drops a pass
 	assert.equal(reopened.data.poll.acceptingAnswers, true);
 	assert.equal((await guest("PUT", "/answers", { answers: { [optionId]: "maybe" } })).status, 200);
 });
+
+test("organiser-added guests who aren't on the app aren't counted as pending", async () => {
+	const { DB, party, adminToken, admin, guest } = await setup();
+	const added = await call(DB, "POST", `/api/parties/${party.id}/guests`, { browserId: organiserBrowser, adminToken, body: { name: "Offline Owen" } });
+	assert.equal(added.status, 201, added.text);
+	await admin("POST", "/options", { dates: ["2026-12-11", "2026-12-18"] });
+	const view = (await guest("GET", "")).data;
+	assert.deepEqual(view.pending.map((member) => member.name).sort(), ["Olivia", "Sam"]);
+	assert.equal(view.memberCount, 2);
+	assert.ok(!view.members.some((member) => member.name === "Offline Owen"));
+
+	await guest("PUT", "/answers", { answers: { [idFor(view, "2026-12-11")]: "yes", [idFor(view, "2026-12-18")]: "yes" } });
+	const after = (await guest("GET", "")).data;
+	assert.equal(after.respondedCount, 1);
+	assert.equal(after.memberCount, 2);
+	assert.deepEqual(after.pending.map((member) => member.name), ["Olivia"]);
+});

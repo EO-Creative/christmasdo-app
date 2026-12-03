@@ -209,7 +209,10 @@ test("calendar.ics is public, valid iCalendar, and includes the party and each i
 	const response = await call(DB, "GET", `/api/parties/${party.id}/itinerary/calendar.ics`); // no identity at all
 	assert.equal(response.status, 200, response.text);
 	assert.match(response.headers.get("Content-Type"), /^text\/calendar; charset=utf-8/);
-	assert.match(response.headers.get("Content-Disposition"), /filename="acme-christmas-do\.ics"/);
+	assert.match(response.headers.get("Content-Disposition"), /^inline; filename="acme-christmas-do\.ics"/);
+	const download = await call(DB, "GET", `/api/parties/${party.id}/itinerary/calendar.ics?download=1`);
+	assert.equal(download.status, 200);
+	assert.match(download.headers.get("Content-Disposition"), /^attachment; filename="acme-christmas-do\.ics"/);
 	assert.equal(response.headers.get("Cache-Control"), "no-store");
 	const ics = response.text;
 	assert.ok(ics.startsWith("BEGIN:VCALENDAR\r\n"));

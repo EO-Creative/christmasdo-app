@@ -60,7 +60,10 @@ test("an empty budget returns zero totals and the party budget per head", async 
 	assert.equal(response.data.memberCount, 3);
 	assert.deepEqual(response.data.expenses, []);
 	assert.deepEqual(response.data.settleUp, []);
-	assert.deepEqual(response.data.totals, { spentPence: 0, perHeadPence: 0, plannedPence: 0, byCategory: [] });
+	assert.deepEqual(response.data.totals, {
+		spentPence: 0, perHeadPence: 0, perHeadPeople: 3, perHeadBasis: "notDeclined", plannedPence: 0, byCategory: [],
+	});
+	assert.deepEqual(response.data.declinedMemberIds, []);
 	assert.equal(response.data.balances.length, 3);
 });
 
@@ -113,6 +116,7 @@ test("exact splits must add up to the amount", async () => {
 	const wrong = await call(DB, "POST", `${base}/expenses`, { browserId: joBrowser, body });
 	assert.equal(wrong.status, 400);
 	assert.match(wrong.data.error, /must match/);
+	assert.equal(wrong.data.error, "The shares add up to £25.00 but the expense is £25.50. They must match exactly.");
 
 	body.shares[2].sharePence = 50;
 	const created = await call(DB, "POST", `${base}/expenses`, { browserId: joBrowser, body });
@@ -354,4 +358,34 @@ test("payments: only the people involved or the organiser can record them, idemp
 		browserId: joBrowser, body: { fromMemberId: other.jo.id, toMemberId: other.sam.id, amountPence: 5, requestId },
 	});
 	assert.equal(elsewhere.status, 201);
+});
+
+test("per head follows the Guests headcount (RSVP yes + plus-ones), then non-decliners, then everyone", async () => {
+	const { DB, base, olivia, sam, jo } = await setup();
+	const rsvp = (browserId, body) => call(DB, "PUT", base.replace("/budget", "/guests/me"), { browserId, body });
+	const created = await call(DB, "POST", `${base}/expenses`, { browserId: samBrowser, body: equalExpense(sam.id, [olivia.id, sam.id, jo.id], { amountPence: 9000 }) });
+	assert.equal(created.status, 201, created.text);
+
+	// Nobody has replied: everyone who hasn't said no (all 3).
+	let totals = (await call(DB, "GET", base, { browserId: samBrowser })).data.totals;
+	assert.deepEqual([totals.perHeadPeople, totals.perHeadBasis, totals.perHeadPence], [3, "notDeclined", 3000]);
+
+	// Jo says no: 2 not declined, and Jo is reported as declined.
+	assert.equal((await rsvp(joBrowser, { rsvp: "no" })).status, 200);
+	let budget = (await call(DB, "GET", base, { browserId: samBrowser })).data;
+	assert.deepEqual([budget.totals.perHeadPeople, budget.totals.perHeadBasis, budget.totals.perHeadPence], [2, "notDeclined", 4500]);
+	assert.deepEqual(budget.declinedMemberIds, [jo.id]);
+
+	// Sam says yes with 2 plus-ones: the Guests headcount (3) wins, matching the Guests summary.
+	assert.equal((await rsvp(samBrowser, { rsvp: "yes", plusOnes: 2 })).status, 200);
+	budget = (await call(DB, "GET", base, { browserId: samBrowser })).data;
+	const guests = (await call(DB, "GET", base.replace("/budget", "/guests"), { browserId: samBrowser })).data;
+	assert.equal(guests.summary.headcount, 3);
+	assert.deepEqual([budget.totals.perHeadPeople, budget.totals.perHeadBasis, budget.totals.perHeadPence], [3, "coming", 3000]);
+
+	// Everyone says no: fall back to every member.
+	assert.equal((await rsvp(samBrowser, { rsvp: "no" })).status, 200);
+	assert.equal((await rsvp(organiserBrowser, { rsvp: "no" })).status, 200);
+	totals = (await call(DB, "GET", base, { browserId: samBrowser })).data.totals;
+	assert.deepEqual([totals.perHeadPeople, totals.perHeadBasis, totals.perHeadPence], [3, "members", 3000]);
 });

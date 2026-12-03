@@ -3,14 +3,17 @@ import { effectiveEndOffset, kindEmoji, scheduleItems } from "../../shared/itine
 import { parseIsoDate } from "../lib/format";
 import { useNow } from "../lib/hooks";
 import { usePartyContext } from "../party/party-context";
-import { calendarLinks, useItinerary } from "./itinerary-data";
+import { calendarLinks, useActiveSearch, useItinerary } from "./itinerary-data";
 import "./itinerary.css";
 
 /** "At a glance": the next three stops of the night and a calendar link. */
 export function ItineraryOverviewCard() {
-	const { party, partyId, api, tabHref, isAdmin } = usePartyContext();
+	const { party, partyId, api, browserId, tabHref, isAdmin } = usePartyContext();
 	const { state } = useItinerary(api, partyId);
 	const now = useNow();
+	// Only needed for the empty state: is there a shortlist (and votes) to build the plan from yet?
+	const planEmpty = state.status === "ready" && state.data.length === 0;
+	const search = useActiveSearch(api, planEmpty ? party.activeSearchId : null, browserId);
 
 	if (state.status === "loading") return <p className="glance-muted" role="status">Loading the plan…</p>;
 	if (state.status === "error") return <p className="glance-muted" role="alert">{state.message}</p>;
@@ -18,10 +21,32 @@ export function ItineraryOverviewCard() {
 	const items = state.data;
 	const links = calendarLinks(party, items);
 	if (items.length === 0) {
+		if (search.status === "loading") return <p className="glance-muted" role="status">Loading the plan…</p>;
+		const shortlist = search.status === "ready" ? search.data.shortlist : [];
+		const hasVotes = shortlist.some((entry) => Object.values(entry.votes).some((count) => count > 0));
+		let text: string;
+		let action: { label: string; tab: string };
+		if (search.status === "error") {
+			text = "No plan yet.";
+			action = isAdmin ? { label: "Open the plan", tab: "plan" } : { label: "Vote on venues", tab: "venues" };
+		} else if (shortlist.length === 0) {
+			text = isAdmin
+				? "No plan yet. Pick venues first: shortlist a few, let everyone vote, then build the plan from the winners."
+				: "No plan yet. Pick venues first: once there’s a shortlist and votes, the organiser builds the plan.";
+			action = { label: party.activeSearchId ? "Shortlist venues" : "Find venues", tab: "venues" };
+		} else if (!hasVotes) {
+			text = isAdmin
+				? "No plan yet. Get everyone voting on the shortlist, then build the plan from the vote."
+				: "No plan yet. Vote on the shortlist and the organiser will build the plan from it.";
+			action = { label: "Vote on venues", tab: "venues" };
+		} else {
+			text = isAdmin ? "No plan yet. Build it from the vote." : "No plan yet. The organiser will build it from the vote.";
+			action = isAdmin ? { label: "Build the plan", tab: "plan" } : { label: "Vote on venues", tab: "venues" };
+		}
 		return (
 			<div className="glance-empty">
-				<p>No plan yet — {isAdmin ? "build it from the vote" : "the organiser will build it from the vote"}.</p>
-				<Link to={tabHref(isAdmin ? "plan" : "venues")} className="btn btn-primary btn-sm">{isAdmin ? "Build the plan" : "Vote on venues"}</Link>
+				<p>{text}</p>
+				<Link to={tabHref(action.tab)} className="btn btn-primary btn-sm">{action.label}</Link>
 			</div>
 		);
 	}

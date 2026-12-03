@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { budgetUsage, categoryEmoji, categoryLabels, type Transfer } from "../../shared/budget.ts";
+import { budgetUsage, categoryEmoji, categoryLabels, perHeadBasisText, perHeadLabel, type Transfer } from "../../shared/budget.ts";
 import { errorMessage } from "../lib/api";
 import { formatMoney, formatShortDate, toIsoDate } from "../lib/format";
 import { useCurrentMember, usePartyContext } from "../party/party-context";
@@ -223,6 +223,7 @@ export function BudgetTab() {
 					key={sheet.mode === "edit" ? sheet.expense.id : "new"}
 					expense={sheet.mode === "edit" ? sheet.expense : undefined}
 					currency={currency}
+					declinedMemberIds={data.declinedMemberIds}
 					onClose={() => setSheet({ mode: "closed" })}
 					onSaved={(message) => {
 						setSheet({ mode: "closed" });
@@ -289,7 +290,7 @@ function MyBalanceHero({ data, meId, money, nameOf, action }: MoneyProps & {
 }
 
 function SummaryTiles({ data, money }: MoneyProps) {
-	const { totals, budgetPerHeadPence, memberCount } = data;
+	const { totals, budgetPerHeadPence } = data;
 	const usage = budgetUsage(totals.perHeadPence, budgetPerHeadPence);
 	return (
 		<div className="budget-tiles">
@@ -299,10 +300,11 @@ function SummaryTiles({ data, money }: MoneyProps) {
 				<span className="budget-muted">{data.expenses.length} {data.expenses.length === 1 ? "expense" : "expenses"}</span>
 			</div>
 			<div className="card budget-tile">
-				<span className="stat-label">Per head</span>
+				<span className="stat-label">{sentenceCase(perHeadLabel(totals.perHeadBasis))}</span>
 				<span className="stat-value">{money(totals.perHeadPence)}</span>
+				<span className="budget-muted">{perHeadBasisText(totals.perHeadPeople, totals.perHeadBasis)}</span>
 				{usage.level === "none" ? (
-					<span className="budget-muted">across {memberCount} {memberCount === 1 ? "person" : "people"} · no budget set</span>
+					<span className="budget-muted">No budget set</span>
 				) : (
 					<>
 						<div className={`budget-meter budget-meter-${usage.level}`} role="progressbar" aria-valuemin={0} aria-valuemax={100}
@@ -361,4 +363,9 @@ function CategoryBreakdown({ data, money }: MoneyProps) {
 			)}
 		</section>
 	);
+}
+
+/** "per person coming" → "Per person coming". */
+function sentenceCase(text: string): string {
+	return text.charAt(0).toUpperCase() + text.slice(1);
 }

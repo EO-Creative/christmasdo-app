@@ -1,14 +1,23 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-	countdownLabel, currencySymbol, daysUntil, formatLongDate, formatMoney, initials, parseIsoDate, parseMoneyToPence, penceToInput, toIsoDate,
+	countdownLabel, currencySymbol, daysUntil, formatDateTime, formatLongDate, formatMoney, formatShortDate, formatTimestamp, initials, parseIsoDate, parseMoneyToPence, penceToInput, toIsoDate,
 } from "./format.ts";
 
 test("dates parse as local calendar days and reject impossible dates", () => {
 	assert.equal(toIsoDate(parseIsoDate("2026-12-18")), "2026-12-18");
 	assert.equal(parseIsoDate("2026-02-30"), undefined);
 	assert.equal(parseIsoDate("18/12/2026"), undefined);
-	assert.match(formatLongDate("2026-12-18"), /^Friday,? 18 December 2026$/);
+});
+
+test("party dates use one fixed format everywhere, independent of locale and time zone", () => {
+	assert.equal(formatLongDate("2026-12-11"), "Friday 11 December 2026");
+	assert.equal(formatShortDate("2026-12-11"), "Fri 11 Dec");
+	assert.equal(formatDateTime("2026-12-11", "19:00"), "Friday 11 December 2026 · 19:00");
+	assert.equal(formatDateTime("2026-12-11", null), "Friday 11 December 2026");
+	assert.equal(formatLongDate("2027-01-01"), "Friday 1 January 2027");
+	assert.equal(formatShortDate("not-a-date"), "not-a-date");
+	assert.equal(formatTimestamp(new Date(2026, 11, 1, 9, 5).getTime()), "Tue 1 Dec · 09:05");
 });
 
 test("countdown counts calendar days regardless of time of day", () => {

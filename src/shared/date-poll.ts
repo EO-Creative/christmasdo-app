@@ -204,6 +204,11 @@ export interface DatePollMemberAnswers {
 	name: string;
 	/** optionId → answer, only for options this member has answered. */
 	answers: Record<string, DateAnswer>;
+	/**
+	 * False for an organiser-added guest who isn't on the app yet (they can't reply). Such members are
+	 * left out of the view unless they somehow have answers. Omitted means on the app.
+	 */
+	onApp?: boolean;
 }
 
 export interface DatePollOption extends DateOptionInput, Omit<DateOptionRanking, "id"> {
@@ -224,7 +229,7 @@ export interface DatePollView {
 	ranking: string[];
 	/** Joint-best option ids (empty until someone says yes or maybe). */
 	bestOptionIds: string[];
-	/** Every party member with their answers, in join order. */
+	/** Every party member who can reply (on the app, or already answered) with their answers, in join order. */
 	members: DatePollMemberAnswers[];
 	/** The caller's member id, or null for an organiser browser that has not joined. */
 	myMemberId: string | null;
@@ -246,7 +251,8 @@ export function buildDatePollView(input: {
 	const options = [...input.options].sort((first, second) =>
 		first.date.localeCompare(second.date) || (first.startTime ?? "").localeCompare(second.startTime ?? ""));
 	const optionIds = new Set(options.map((option) => option.id));
-	const members = input.members.map((member) => ({
+	// Device-less guests can't reply, so they never count as "still waiting" or towards "X of Y replied".
+	const members = input.members.filter((member) => member.onApp !== false || Object.keys(member.answers).length > 0).map((member) => ({
 		id: member.id,
 		name: member.name,
 		answers: Object.fromEntries(Object.entries(member.answers)

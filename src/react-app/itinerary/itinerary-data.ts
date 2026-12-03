@@ -107,7 +107,7 @@ export function calendarLinks(party: Party, items: readonly ItineraryItem[]): Ca
 	const path = `/api/parties/${encodeURIComponent(party.id)}/itinerary/calendar.ics`;
 	const origin = publicOrigin(window.location.href);
 	return {
-		download: path,
+		download: `${path}?download=1`,
 		google: googleCalendarUrl({ party: { ...party, eventDate: party.eventDate }, items, partyUrl: `${origin}${partyTabHref(party.id, "overview")}` }),
 		webcal: `${origin.replace(/^https?:/, "webcal:")}${path}`,
 	};

@@ -71,6 +71,7 @@ test("GET returns sensible defaults for a member and requires membership", async
 		drawBroken: false,
 		exclusions: [],
 		progress: null,
+		offAppMemberIds: [],
 	});
 
 	assert.equal((await call(DB, "GET", ctx.base, { browserId: strangerBrowser })).status, 403);
@@ -132,6 +133,9 @@ test("members added by the organiser without a device cannot be entered", async 
 	const response = await call(DB, "POST", `${ctx.base}/participants`, { adminToken: ctx.adminToken, body: { memberId: offlineId } });
 	assert.equal(response.status, 409);
 	assert.match(response.data.error, /Offline Owen/);
+	// The state tells the client who isn't on the app, so it never offers them.
+	const state = await call(DB, "GET", ctx.base, { adminToken: ctx.adminToken });
+	assert.deepEqual(state.data.state.offAppMemberIds, [offlineId]);
 });
 
 test("wishlists are validated, private to the santa, and editable after the draw", async () => {

@@ -27,6 +27,7 @@ export function FunOverviewCard() {
 
 	const { phase, categories } = state.awards;
 	const voted = categories.filter((category) => category.myVote).length;
+	const crowned = categories.filter((category) => (category.result?.winners.length ?? 0) > 0).length;
 	const href = tabHref("fun");
 
 	return (
@@ -52,7 +53,12 @@ export function FunOverviewCard() {
 			)}
 			{phase === "revealed" && (
 				<>
-					<p className="glance-muted">{categories.length} {categories.length === 1 ? "award has" : "awards have"} been decided.</p>
+					<p className="glance-muted">
+						{crowned === 0
+							? "No votes came in, so there are no winners this time."
+							: `${crowned} ${crowned === 1 ? "winner" : "winners"} crowned${crowned < categories.length
+								? ` (${categories.length - crowned} ${categories.length - crowned === 1 ? "award" : "awards"} had no votes)` : ""}.`}
+					</p>
 					<Link to={href} className="btn btn-festive btn-sm">See the winners</Link>
 				</>
 			)}

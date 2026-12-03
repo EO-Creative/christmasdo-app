@@ -2,7 +2,7 @@ import { useState } from "react";
 import { CopyLinkField } from "../components/CopyLinkField";
 import { Link } from "../components/Link";
 import { errorMessage } from "../lib/api";
-import { countdownLabel, daysUntil, formatLongDate, formatMoney, initials } from "../lib/format";
+import { countdownLabel, daysUntil, formatDateTime, formatMoney, initials } from "../lib/format";
 import { useNow } from "../lib/hooks";
 import { getAdminToken } from "../lib/storage";
 import { organiserUrl, partyInviteUrl } from "./links";
@@ -36,7 +36,7 @@ export function Overview() {
 								) : (
 									<>
 										<p className="countdown-value">{countdownLabel(days)}</p>
-										<p className="countdown-date">{formatLongDate(party.eventDate ?? "")}{party.startTime && ` · from ${party.startTime}`}</p>
+										<p className="countdown-date">{formatDateTime(party.eventDate ?? "", party.startTime)}</p>
 									</>
 								)}
 							</div>
@@ -61,7 +61,7 @@ export function Overview() {
 				</section>
 
 				<div className="overview-side">
-					<section className="card invite-card" aria-labelledby="invite-heading">
+					<section className="card overview-invite" aria-labelledby="invite-heading">
 						<h2 id="invite-heading">Invite your team</h2>
 						<p className="card-lead">Anyone with this link can join, add venues and vote.</p>
 						<CopyLinkField id="invite-link" label="Invite link" url={partyInviteUrl(partyId)}
