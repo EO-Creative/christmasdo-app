@@ -201,7 +201,8 @@ export async function findNearbyReferencesCached(
 			const venue = found[position];
 			results[index] = venue;
 			if (venue === undefined) continue; // provider error: try again next time
-			// The name is not stored: the cache key holds it, and the caller's spelling is used on read.
+			// The name is left out of result_json: the cache key holds its normalised form, and the caller's
+			// spelling is used on read. Kept 7 days when found, 2 days when not.
 			const json = venue ? JSON.stringify({ ...venue, name: undefined }) : "null";
 			if (json.length > 2048) continue;
 			writes.push(db.prepare(`INSERT INTO reference_venue_cache (cache_key, result_json, expires_at) VALUES (?, ?, ?)

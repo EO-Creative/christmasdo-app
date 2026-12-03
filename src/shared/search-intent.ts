@@ -342,6 +342,17 @@ export function mentionedInDescription(prompt: string, id: string): boolean {
 	return words.some((word) => word.length >= 3 && new RegExp(`\\b${word.replace(/[^\p{L}\p{N}]/gu, "")}`, "u").test(text));
 }
 
+/** Broad wording for each venue type ("a few pints", "a knees-up", "a bite to eat"). */
+const foodCue = /\b(?:food|dinner|lunch|meal|restaurants?|cuisine|eat|eating|dine|dining|feast|supper|brunch|grub|bite\s+to\s+eat)\b/i;
+const drinksCue = /\b(?:drinks?|drinking|bars?|pubs?|beers?|wine|alcohol|cocktails?|pints?|boozy|booze|boozer|knees[\s-]?up|piss[\s-]?up|tipples?)\b/i;
+const activitiesCue = /\b(?:activities|activity|things?\s+to\s+do|entertainment|games?|competitive|experience)\b/i;
+const typeCues: Record<VenueType, RegExp> = { activities: activitiesCue, food: foodCue, drinks: drinksCue };
+
+/** Whether the description has broad wording for a venue type (negated or optional mentions do not count). */
+export function typeCued(prompt: string, type: VenueType): boolean {
+	return requestedMatch(prompt.trim(), typeCues[type], true);
+}
+
 /** Whether the description itself asks for social games (darts, ping pong, "social games"…). */
 export function socialGamesRequested(prompt: string): boolean {
 	return requestedMatch(prompt.trim(), directSocialGames) || vibeKeywords.some((keyword) => keyword.socialGame && requestedMatch(prompt.trim(), keyword.terms));
@@ -420,6 +431,15 @@ function isPlanMention(before: string): boolean {
 	return /\b(?:at|to|in)\s+(?:the\s+)?$/i.test(before);
 }
 
+/** "Italian", "Bowling": a cuisine or activity word ends a name ("like Dishoom and Italian food"); "Pints" does not. */
+function isFoodOrActivityWord(word: string): boolean {
+	if (nonVenuePhrases.test(word.trim())) return true;
+	return [...activityTaxonomy, ...cuisineTaxonomy].some(({ terms }) => {
+		const match = terms ? word.match(new RegExp(terms.source, "i")) : null;
+		return Boolean(match && match[0].length >= word.trim().length);
+	});
+}
+
 /**
  * Example venue names in a description: well-known venues anywhere ("we liked flight club"), and names after
  * "like", "similar to", "such as" … ("somewhere like The Alchemist"). Generic phrases ("like Italian food",
@@ -454,7 +474,7 @@ export function extractReferenceNames(prompt: string, locationLabel?: string): s
 		const capitalised = /^(?:The\s+)?\p{Lu}|^\p{N}/u.test(candidate);
 		if (stop >= 0 && capitalised && !knownVenueFor(candidate)) {
 			const continuation = nameContinuation.exec(rest.slice(stop));
-			if (continuation && !knownVenueFor(continuation[1]) && !isGenericPhrase(continuation[1]) && !isLikelyPlaceName(continuation[1], locationLabel)) {
+			if (continuation && !knownVenueFor(continuation[1]) && !isFoodOrActivityWord(continuation[1]) && !isLikelyPlaceName(continuation[1], locationLabel)) {
 				candidate = `${candidate} and ${continuation[1]}`;
 			}
 		}
@@ -529,12 +549,12 @@ export function parseDescription(prompt: string, locationLabel?: string): Parsed
 		}
 	}
 	const requestsSports = requestedMatch(text, /\bsports?\b(?!\s+(?:bars?|screens?|tvs?|on\s+tv))/i);
-	const requestsActivities = requestedMatch(text, /\b(?:activities|activity|things?\s+to\s+do|entertainment)\b/i);
-	const requestsFood = requestedMatch(text, /\b(?:food|dinner|lunch|meal|restaurants?|cuisine|eat|eating|dine|dining)\b/i) || cuisineMatches.length > 0;
+	const requestsActivities = requestedMatch(text, activitiesCue);
+	const requestsFood = requestedMatch(text, foodCue) || cuisineMatches.length > 0;
 	const requestsClubbing = requestedMatch(text, clubbingTerms, true);
 	const optionalClubbing = hasOptionalMention(text, clubbingTerms);
 	const optionalDrinks = hasOptionalMention(text, /\b(?:drinks?|bars?|pubs?)\b/i) && !requestedMatch(text, /\b(?:drinks?|bars?|pubs?)\b/i, true);
-	const requestsDrinks = requestedMatch(text, /\b(?:drinks?|bars?|pubs?|beer|wine|alcohol|cocktails?)\b/i) || requestsClubbing || drinkMatches.length > 0;
+	const requestsDrinks = requestedMatch(text, drinksCue) || requestsClubbing || drinkMatches.length > 0;
 	const types = new Set<VenueType>();
 	if (requestsSports || requestsActivities || activityMatches.length > 0 || socialGames) types.add("activities");
 	if (requestsFood) types.add("food");

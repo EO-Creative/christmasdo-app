@@ -90,7 +90,7 @@ export const cuisineTaxonomy: readonly TaxonomyCategory[] = Object.freeze([
 	cuisine("bolivian", "Bolivian", /\bbolivian\b/i),
 	cuisine("brazilian", "Brazilian", /\b(?:brazilian|churrascaria|rodizio)\b/i),
 	cuisine("burger", "burger", /\bburgers?\b/i),
-	cuisine("caribbean", "Caribbean", /\b(?:caribbean|jerk\s+chicken)\b/i),
+	cuisine("caribbean", "Caribbean", /\b(?:caribbean|jamaican|jerk\s+chicken)\b/i),
 	cuisine("chicken", "chicken"),
 	cuisine("chili", "chilli"),
 	cuisine("croatian", "Croatian", /\bcroatian\b/i),
@@ -102,7 +102,7 @@ export const cuisineTaxonomy: readonly TaxonomyCategory[] = Object.freeze([
 	cuisine("ethiopian", "Ethiopian", /\b(?:ethiopian|eritrean)\b/i),
 	cuisine("european", "European", /\beuropean\b/i),
 	cuisine("filipino", "Filipino", /\bfilipino\b/i),
-	cuisine("fish", "fish", /\bfish\s+restaurants?\b/i),
+	cuisine("fish", "fish", /\b(?:fish\s+restaurants?|seafood)\b/i),
 	cuisine("fish_and_chips", "fish and chip", /\bfish\s*(?:and|&|n['’]?)\s*chips?\b/i),
 	cuisine("friture", "friture"),
 	cuisine("georgian", "Georgian", /\bgeorgian\s+(?:food|restaurants?|cuisine)\b/i),
@@ -152,7 +152,7 @@ export const cuisineTaxonomy: readonly TaxonomyCategory[] = Object.freeze([
 /** Places to drink. Default Drinks search (no specific category) is all of these except the taproom. */
 export const drinkTaxonomy: readonly TaxonomyCategory[] = Object.freeze([
 	{ id: "catering.bar", type: "drinks", label: "bars", terms: /(?<!\b(?:darts?|games?|snack|salad|sushi|breakfast|pool|ping[\s-]?pong|shuffleboard|karaoke)\s+)\bbars?\b/i },
-	{ id: "catering.pub", type: "drinks", label: "pubs", terms: /\b(?:pubs?|boozers?|gastropubs?|real\s+ale)\b/i },
+	{ id: "catering.pub", type: "drinks", label: "pubs", terms: /\b(?:pubs?|boozers?|gastropubs?|real\s+ale|pints?)\b/i },
 	{ id: "catering.biergarten", type: "drinks", label: "beer gardens and beer halls", terms: /\b(?:biergartens?|beer\s+halls?)\b/i },
 	{ id: "catering.taproom", type: "drinks", label: "taprooms and breweries", terms: /\b(?:tap\s*rooms?|brewer(?:y|ies)|brewpubs?|micro\s*brewer(?:y|ies))\b/i },
 	{ id: "adult.nightclub", type: "drinks", label: "nightclubs", terms: /\b(?:clubbing|night\s*clubs?)\b/i },
@@ -209,15 +209,15 @@ const yes = /^(?:yes|designated|only|true|\d+)$/i;
 
 /** Vibe and feature keywords: ranked on venue names and OSM tags, never sent to Geoapify as filters. */
 export const vibeKeywords: readonly VibeKeyword[] = Object.freeze([
-	{ id: "cocktails", label: "cocktails", terms: /\bcocktails?\b/i, name: /\b(?:cocktails?|mixolog\w*|speakeasy)\b/i, tags: [[/^(?:cocktails|drink:cocktail)$/, yes]], implies: ["drinks"] },
+	{ id: "cocktails", label: "cocktails", terms: /\b(?:cocktails?|speakeasy|speakeasies)\b/i, name: /\b(?:cocktails?|mixolog\w*|speakeasy)\b/i, tags: [[/^(?:cocktails|drink:cocktail)$/, yes]], implies: ["drinks"] },
 	{ id: "wine", label: "wine", terms: /\bwines?\b/i, name: /\b(?:wines?|vino|enoteca|vineyard)\b/i, tags: [[/^drink:wine$/, yes]], implies: ["drinks"] },
 	{ id: "craft_beer", label: "craft beer", terms: /\b(?:craft\s+beers?|real\s+ales?|ipas?|craft\s+ale)\b/i, name: /\b(?:brew\w*|tap\s*room|ale\s*house|craft)\b/i, tags: [[/^(?:microbrewery|craft_beer|drink:craft_beer|real_ale|brewery)$/, /./]], implies: ["drinks"] },
 	{ id: "gin", label: "gin", terms: /\bgin\b/i, name: /\bgin\b/i, tags: [[/^drink:gin$/, yes]], implies: ["drinks"] },
 	{ id: "whisky", label: "whisky", terms: /\b(?:whiske?y|bourbon|scotch)\b/i, name: /\b(?:whiske?y|bourbon)\b/i, tags: [[/^drink:whisky$/, yes]], implies: ["drinks"] },
-	{ id: "rooftop", label: "rooftop", terms: /\b(?:roof[\s-]?tops?|sky\s*bars?|terraces?)\b/i, name: /\b(?:roof\w*|sky|terrace)\b/i, tags: [[/^(?:rooftop|roof_terrace|roof)$/, yes]] },
-	{ id: "karaoke", label: "karaoke", terms: /\bkaraoke\b/i, name: /\b(?:karaoke|lucky\s+voice|sing)\b/i, tags: [[/^karaoke$/, yes], [/^(?:amenity|leisure)$/, /karaoke/i]], implies: ["drinks"] },
+	{ id: "rooftop", label: "rooftop", terms: /\b(?:roof[\s-]?tops?|sky\s*bars?|terraces?|skyline|views?\s+(?:over|of|across)\s+(?:the\s+)?(?:city|town|river|skyline))\b/i, name: /\b(?:roof\w*|sky|terrace)\b/i, tags: [[/^(?:rooftop|roof_terrace|roof)$/, yes]] },
+	{ id: "karaoke", label: "karaoke", terms: /\b(?:karaoke|sing(?:ing)?|sing[\s-]?alongs?|singalongs?)\b/i, name: /\b(?:karaoke|lucky\s+voice|sing)\b/i, tags: [[/^karaoke$/, yes], [/^(?:amenity|leisure)$/, /karaoke/i]], implies: ["drinks"] },
 	{ id: "live_music", label: "live music", terms: /\b(?:live\s+(?:music|bands?|acts?|jazz)|gigs?|jazz)\b/i, name: /\b(?:live|jazz|music\s+hall|blues)\b/i, tags: [[/^live_music$/, yes], [/^music$/, /live/i]], implies: ["drinks"] },
-	{ id: "dancing", label: "dancing", terms: /\b(?:danc(?:e|ing)|dancefloor|djs?|disco)\b/i, name: /\b(?:disco|dance|club)\b/i, tags: [[/^(?:dance|dancing|dancefloor)$/, yes]], implies: ["drinks"] },
+	{ id: "dancing", label: "dancing", terms: /\b(?:danc(?:e|ing)|dancefloor|djs?|disco|boogie)\b/i, name: /\b(?:disco|dance|club)\b/i, tags: [[/^(?:dance|dancing|dancefloor)$/, yes]], implies: ["drinks"] },
 	{ id: "private_room", label: "private room", terms: /\b(?:private\s+(?:rooms?|hire|dining|areas?|spaces?|booths?)|function\s+rooms?|exclusive\s+hire|our\s+own\s+(?:room|space|area))\b/i, name: /\b(?:private\s+dining|function)\b/i, tags: [[/^(?:private_room|function_room|private_dining)$/, yes]] },
 	{ id: "darts", label: "darts", terms: /\b(?:darts?|dartboards?)\b/i, name: /\b(?:darts?|flight\s*club|oche)\b/i, tags: [[/^(?:sport|game)$/, /\bdarts\b/i], [/^(?:sport|game):darts$/, yes]], implies: ["activities"], socialGame: true },
 	{ id: "shuffleboard", label: "shuffleboard", terms: /\bshuffleboard\b/i, name: /\bshuffle\w*/i, tags: [[/^(?:sport|game)$/, /shuffleboard/i], [/^(?:sport|game):shuffleboard$/, yes]], implies: ["activities"], socialGame: true },

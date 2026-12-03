@@ -6,7 +6,7 @@
 import {
 	allowedActivityCategories, allowedCuisineCategories, allowedDrinkCategories, allowedKeywords, allowedVenueTypes,
 	applyReferenceVenues, finalizeIntent, isLikelyPlaceName, isValidReferenceName, knownReferenceVenue, limitationTexts,
-	mentionedInDescription, referenceKey, socialGameAlternatives, socialGamesRequested,
+	mentionedInDescription, referenceKey, socialGameAlternatives, typeCued,
 	MAX_REFERENCE_VENUES, parseDescription, unknownReferenceVenue,
 	type ReferenceVenue, type SearchIntent, type VenueType,
 } from "../shared/search-intent.ts";
@@ -80,6 +80,9 @@ const responseSchema = {
 		},
 	},
 };
+
+/** Keywords that are judgements or requirements: kept from the model only with evidence in the description. */
+const evidenceKeywords = new Set(["fine_dining", "private_room", "bottomless_brunch", "wheelchair", "vegan", "vegetarian", "gluten_free", "halal"]);
 
 export interface ModelReading {
 	types: VenueType[];
@@ -234,16 +237,17 @@ export async function inferSearchIntent(
 	const draft = { ...rules.draft, types: new Set(rules.draft.types), limitations: [...(rules.draft.limitations ?? [])] };
 
 	if (model) {
-		// Model categories and keywords need evidence in the description itself (what example venues are
-		// comes through referenceVenues instead), so a guess like "fine dining" for a lunch is dropped.
-		const allowed = (id: string) => !excluded.includes(id) && mentionedInDescription(prompt, id);
+		// Categories and plain keywords from the model are trusted once validated (that is the point of the
+		// model); judgement keywords (fine dining, private room, dietary needs…) need evidence in the
+		// description, so a guess like "fine dining" for a lunch is dropped. Exclusions always win.
+		const allowed = (id: string) => !excluded.includes(id) && (!evidenceKeywords.has(id) || mentionedInDescription(prompt, id));
 		const modelActivities = model.categories.filter((id) => taxonomyCategory(id)?.type === "activities" && allowed(id));
 		draft.activityCategories = [...draft.activityCategories, ...modelActivities];
 		draft.cuisineCategories = [...draft.cuisineCategories, ...model.categories.filter((id) => taxonomyCategory(id)?.type === "food" && allowed(id))];
 		draft.drinkCategories = [...(draft.drinkCategories ?? []), ...model.categories.filter((id) => taxonomyCategory(id)?.type === "drinks" && allowed(id))];
 		draft.keywords = [...(draft.keywords ?? []), ...model.keywords.filter(allowed)];
 		// A named, directly searchable activity takes precedence over the broader social-games approximation.
-		if (!draft.socialGames && model.socialGames && socialGamesRequested(prompt) && !modelActivities.length &&
+		if (!draft.socialGames && model.socialGames && !modelActivities.length &&
 			!excluded.some((id) => vibeKeyword(id)?.socialGame)) {
 			draft.socialGames = true;
 			draft.activityCategories = [...draft.activityCategories,
@@ -253,7 +257,13 @@ export async function inferSearchIntent(
 		// drop a rule type; it may not add one on its own (it tends to add food and drinks to everything).
 		// Types its kept categories need, and example venues' types, are added back by finalizeIntent and
 		// applyReferenceVenues.
-		if (model.types.length) draft.types = new Set(model.types.filter((type) => [...rules.draft.types].includes(type) || (type === "drinks" && rules.optionalDrinks)));
+		if (model.types.length) {
+			const keptCategoryTypes = new Set([...draft.activityCategories, ...draft.cuisineCategories, ...(draft.drinkCategories ?? [])]
+				.map((id) => taxonomyCategory(id)?.type));
+			const keptKeywordTypes = new Set([...(draft.keywords ?? [])].flatMap((id) => vibeKeyword(id)?.implies ?? []));
+			draft.types = new Set(model.types.filter((type) => [...rules.draft.types].includes(type) ||
+				(type === "drinks" && rules.optionalDrinks) || keptCategoryTypes.has(type) || keptKeywordTypes.has(type) || typeCued(prompt, type)));
+		}
 		if (model.optionalDrinks && !model.types.includes("drinks")) {
 			draft.types.delete("drinks");
 			draft.drinkCategories = [];

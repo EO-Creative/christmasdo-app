@@ -267,6 +267,10 @@ test("only real venues are excluded by name; unidentified names never exclude an
 	const chain = { name: "Flight Club", source: "knowledge", types: ["activities"], categories: [], keywords: ["darts"] };
 	assert.equal(isReferencePlace({ name: "Flight Club Shoreditch" }, { referenceVenues: [chain] }), true);
 	const nearby = { ...crown, source: "nearby", placeId: "c1" };
+	for (const other of ["Rose and Crown", "Crown Inn", "The Crown Inn"]) {
+		assert.equal(isReferencePlace({ name: other, place_id: "x" }, { referenceVenues: [nearby] }), false, other);
+	}
+	assert.equal(isReferencePlace({ name: "the crown", place_id: "x" }, { referenceVenues: [nearby] }), true);
 	assert.equal(isReferencePlace({ name: "The Crown", place_id: "other" }, { referenceVenues: [nearby] }), true);
 	assert.equal(isReferencePlace({ name: "Elsewhere", place_id: "c1" }, { referenceVenues: [nearby] }), true);
 });

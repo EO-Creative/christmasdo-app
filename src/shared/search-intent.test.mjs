@@ -217,6 +217,22 @@ test("recognizes the expanded taxonomy and vibe keywords, respecting exclusions"
 	assert.equal(parseSearchIntent("Dinner, then clubbing if they want").drinkCategories, undefined);
 });
 
+test("broad wording for drinks, food and vibes is recognised", () => {
+	const pints = parseSearchIntent("A curry and a few pints");
+	assert.deepEqual(pints.types, ["food", "drinks"]);
+	assert.deepEqual(pints.drinkCategories, ["catering.pub"]);
+	assert.deepEqual(parseSearchIntent("A festive knees-up with the team").types, ["drinks"]);
+	assert.deepEqual(parseSearchIntent("Boozy brunch").types, ["food", "drinks"]);
+	const notPub = parseSearchIntent("Drinks, but not a pub");
+	assert.deepEqual(notPub.types, ["drinks"]);
+	assert.equal(notPub.drinkCategories, undefined);
+	assert.deepEqual(parseSearchIntent("Jamaican food").cuisineCategories, ["catering.restaurant.caribbean", "catering.restaurant.jamaican"]);
+	assert.deepEqual(parseSearchIntent("Seafood dinner").cuisineCategories, ["catering.restaurant.fish", "catering.restaurant.seafood"]);
+	assert.deepEqual(parseSearchIntent("Cocktails with a view over the city").keywords, ["cocktails", "rooftop"]);
+	assert.deepEqual(parseSearchIntent("A speakeasy, then a boogie").keywords, ["cocktails", "dancing"]);
+	assert.deepEqual(parseSearchIntent("Somewhere we can sing").keywords, ["karaoke"]);
+});
+
 test("finalizeIntent keeps intents valid when the client edits them", () => {
 	const edited = finalizeIntent({ types: [], activityCategories: ["entertainment.zoo", "made.up"], cuisineCategories: [], drinkCategories: ["catering.taproom"], socialGames: false, keywords: ["gin", "gin"] });
 	assert.deepEqual(edited.types, ["activities", "drinks"]);

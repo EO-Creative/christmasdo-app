@@ -115,22 +115,28 @@ test("drinks mentioned only as an optional later plan are dropped unless the mod
 	assert.deepEqual(wanted.intent.types, ["food", "drinks"]);
 });
 
-test("model categories, keywords and social games need evidence in the description", async () => {
-	const guessed = await inferSearchIntent("A team lunch, then somewhere to knock down some pins", model({
-		types: ["activities", "food"], categories: ["entertainment.bowling_alley", "catering.restaurant.beef_bowl"],
-		keywords: ["fine_dining", "karaoke"], socialGames: true,
+test("model categories and plain keywords are trusted; judgement keywords need evidence; exclusions win", async () => {
+	const read = await inferSearchIntent("A team lunch, then somewhere to knock down some pins and have a sing, not a pub", model({
+		types: ["activities", "food", "drinks"], categories: ["entertainment.bowling_alley", "catering.restaurant.caribbean", "catering.pub"],
+		keywords: ["fine_dining", "karaoke", "private_room"], socialGames: true,
 	}));
-	assert.equal(guessed.source, "ai");
-	assert.deepEqual(guessed.intent.activityCategories, []);
-	assert.deepEqual(guessed.intent.cuisineCategories, []);
-	assert.equal(guessed.intent.keywords, undefined);
-	assert.equal(guessed.intent.socialGames, false);
+	assert.equal(read.source, "ai");
+	assert.deepEqual(read.intent.activityCategories, ["entertainment.bowling_alley"]);
+	assert.deepEqual(read.intent.cuisineCategories, ["catering.restaurant.caribbean"]);
+	assert.equal(read.intent.drinkCategories, undefined, "'not a pub' stays excluded");
+	assert.deepEqual(read.intent.keywords, ["karaoke"], "fine dining and private room are not in the description");
+	assert.equal(read.intent.socialGames, false, "a specific activity wins over a vague social-games reading");
+	assert.deepEqual(read.intent.types, ["activities", "food", "drinks"], "karaoke implies drinks");
 
-	const evidenced = await inferSearchIntent("Beef bowls and a sing-along with karaoke", model({
-		types: ["food"], categories: ["catering.restaurant.beef_bowl"], keywords: ["karaoke"],
-	}));
-	assert.deepEqual(evidenced.intent.cuisineCategories, ["catering.restaurant.beef_bowl"]);
-	assert.deepEqual(evidenced.intent.keywords, ["karaoke"]);
+	const evidenced = await inferSearchIntent("Somewhere posh with a private room", model({ types: ["food"], keywords: ["fine_dining", "private_room"] }));
+	assert.deepEqual([...evidenced.intent.keywords].sort(), ["fine_dining", "private_room"]);
+});
+
+test("the model may add a type it backs with a category or the description cues broadly", async () => {
+	const cued = await inferSearchIntent("A festive knees-up with the team", model({ types: ["drinks"] }));
+	assert.deepEqual(cued.intent.types, ["drinks"]);
+	const backed = await inferSearchIntent("Something fun with the team", model({ types: ["activities", "food"], categories: ["entertainment.escape_game"] }));
+	assert.deepEqual(backed.intent.types, ["activities"]);
 });
 
 test("cuisines may be answered by short name, and a slow model falls back to the rules", async (t) => {

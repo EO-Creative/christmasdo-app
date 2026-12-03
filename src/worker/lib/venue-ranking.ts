@@ -4,7 +4,7 @@
  */
 import { knownReferenceVenue, type SearchIntent } from "../../shared/search-intent.ts";
 import { cuisineCategoriesFromTag, placeHasKeyword } from "../../shared/venue-taxonomy.ts";
-import { venueNameMatches } from "./reference-venues.ts";
+import { normaliseVenueName, venueNameMatches } from "./reference-venues.ts";
 import { isRecord } from "./validation.ts";
 
 const KEYWORD_POINTS = 2;
@@ -21,9 +21,9 @@ function placeParts(properties: unknown) {
 }
 
 /**
- * True for a place that is one of the user's example venues: the matched place itself (Geoapify id), or by
- * name only when the name is known to be a real venue — matched nearby, or a well-known chain (every Flight
- * Club). An unidentified name ("like The Crown") never excludes anything.
+ * True for a place that is one of the user's example venues: the matched place itself (Geoapify id); any
+ * branch of a well-known chain; or, for a venue matched nearby, a place with exactly its name. An
+ * unidentified name never excludes anything.
  */
 export function isReferencePlace(properties: unknown, intent: Pick<SearchIntent, "referenceVenues">): boolean {
 	const references = intent.referenceVenues ?? [];
@@ -31,8 +31,11 @@ export function isReferencePlace(properties: unknown, intent: Pick<SearchIntent,
 	const { name, placeId } = placeParts(properties);
 	return references.some((reference) => {
 		if (reference.placeId && reference.placeId === placeId) return true;
-		const nameIsAVenue = reference.source === "nearby" || (reference.source === "knowledge" && knownReferenceVenue(reference.name) !== undefined);
-		return nameIsAVenue && Boolean(name) && venueNameMatches(name, reference.name);
+		if (!name) return false;
+		// Curated chains: every branch ("Flight Club Shoreditch"). A one-off venue matched nearby: the exact
+		// name only, so "like The Crown" never hides "Rose and Crown" or "Crown Inn".
+		if (reference.source !== "unknown" && knownReferenceVenue(reference.name)) return venueNameMatches(name, reference.name);
+		return reference.source === "nearby" && normaliseVenueName(name) === normaliseVenueName(reference.name);
 	});
 }
 
