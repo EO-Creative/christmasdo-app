@@ -6,6 +6,9 @@
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { AppEnv } from "./types.ts";
+import { PRODUCTION_ORIGIN } from "../shared/origin.ts";
+import { apiError } from "./lib/http.ts";
+import { authRoutes } from "./routes/auth.ts";
 import { guestRoutes } from "./routes/guests.ts";
 import { budgetRoutes } from "./routes/budget.ts";
 import { dateRoutes } from "./routes/dates.ts";
@@ -23,12 +26,29 @@ export type { AppEnv, WorkerBindings } from "./types.ts";
 
 const app = new Hono<AppEnv>();
 
+/**
+ * CSRF: state-changing API requests sent by a browser carry an Origin header; it must be this site.
+ * (Requests without Origin, such as curl or same-origin GETs, are allowed; bodies are JSON-only and the
+ * session cookie is SameSite=Lax.)
+ */
+app.use("/api/*", async (c, next) => {
+	const method = c.req.method;
+	if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+		const origin = c.req.header("Origin");
+		if (origin !== undefined && origin !== new URL(c.req.url).origin && origin !== PRODUCTION_ORIGIN) {
+			throw apiError(403, "This request came from another website, so it was blocked.");
+		}
+	}
+	await next();
+});
+
 /** [mount path, routes]. Party features mount at `/api/parties/:partyId/<feature>`. */
 const routeModules: ReadonlyArray<readonly [string, Hono<AppEnv>]> = [
 	["/api", locationRoutes], // /api/suggest, /api/geocode
 	["/api/interpret", interpretRoutes],
 	["/api/venues", venueRoutes],
 	["/api/searches", searchRoutes],
+	["/api/auth", authRoutes], // magic-link sign-in, sessions, account
 	["/api/parties", partyRoutes],
 	["/p", invitePreviewRoutes], // link-preview meta for invite pages (assets.run_worker_first)
 	["/api/parties/:partyId/guests", guestRoutes],

@@ -81,6 +81,32 @@
 	font-style: italic;
 }
 
+.site-header-actions {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.brand span {
+	white-space: nowrap;
+}
+
+@media (max-width: 400px) {
+	/* Room for the account control: "❄ on" instead of "❄ Snow on". */
+	.snow-toggle-label {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip: rect(0 0 0 0);
+		white-space: nowrap;
+	}
+
+	.site-header .snow-toggle {
+		padding: 0 var(--space-2);
+	}
+}
+
 .snow-toggle[aria-pressed="false"] {
 	color: var(--color-text-muted);
 }

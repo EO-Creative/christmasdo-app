@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import app from "./index.ts";
 import { MAX_AWARD_CATEGORIES, STARTER_AWARDS } from "../shared/awards.ts";
+import { callApi } from "./test-support/auth.mjs";
 import { createTestD1 } from "./test-support/sqlite-d1.mjs";
 
 const organiserBrowser = "11111111-1111-4111-8111-111111111111";
@@ -11,19 +12,7 @@ const strangerBrowser = "55555555-5555-4555-8555-555555555555";
 const missingParty = "44444444-4444-4444-8444-444444444444";
 const missingId = "66666666-6666-4666-8666-666666666666";
 
-async function call(DB, method, path, { body, browserId, adminToken } = {}) {
-	const response = await app.request(path, {
-		method,
-		headers: {
-			...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-			...(browserId ? { "X-Browser-Id": browserId } : {}),
-			...(adminToken ? { "X-Party-Admin": adminToken } : {}),
-		},
-		...(body !== undefined ? { body: typeof body === "string" ? body : JSON.stringify(body) } : {}),
-	}, { DB });
-	const text = await response.text();
-	return { status: response.status, headers: response.headers, text, data: text ? JSON.parse(text) : undefined };
-}
+const call = callApi;
 
 /** A party with the organiser (Olivia), Alice and Bob as members. */
 async function setup(DB = createTestD1()) {

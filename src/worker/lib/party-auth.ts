@@ -1,16 +1,20 @@
 /**
  * Party authentication helpers.
  *
- * - Organiser (admin): party creation returns a random admin token exactly once. Only its SHA-256 hex
- *   digest is stored. Requests prove admin rights with the `X-Party-Admin: <token>` header.
- * - Member: the browser's random id (the localStorage voter id) is sent as `X-Browser-Id: <uuid>` and
- *   matched against `party_members.browser_id`. This is lightweight, link-based identity, not sign-in.
+ * - Organiser (admin): the signed-in account in `parties.organiser_user_id` (0013; creating a party
+ *   requires signing in). Legacy parties (organiser_user_id NULL) still accept the random admin token
+ *   their creation returned, sent as `X-Party-Admin: <token>` (only its SHA-256 is stored), until the
+ *   organiser claims the party with their account, which rotates the token to an unusable value.
+ * - Member: resolved in order from the signed-in account's membership (`party_members.user_id`), then
+ *   the browser's random id (`X-Browser-Id: <uuid>`, the localStorage voter id) matched against
+ *   `party_members.browser_id` or `member_devices`. Browser ids are lightweight, link-based identity.
  *
  * All `require*` helpers throw a Hono HTTPException carrying a `{ error }` JSON response, so route
  * handlers can simply `const member = await requireMember(c, partyId);`.
  */
 import type { Context } from "hono";
 import type { AppEnv } from "../types.ts";
+import { getSessionUser } from "./auth.ts";
 import { apiError, requireDb } from "./http.ts";
 import { loadParty, type PartyMemberRow, type PartyRow } from "./parties.ts";
 import { isValidUuid } from "./validation.ts";
@@ -73,29 +77,67 @@ export async function requireParty(c: Context<AppEnv>, partyId: string): Promise
 	return party;
 }
 
-/** True when the request carries the party's admin token. Never throws for a bad or missing token. */
-export async function isAdmin(c: Context<AppEnv>, party: Pick<PartyRow, "admin_token_hash">): Promise<boolean> {
+/** True when the request carries a valid legacy `X-Party-Admin` token for the party. */
+export async function hasLegacyAdminToken(c: Context<AppEnv>, party: Pick<PartyRow, "admin_token_hash">): Promise<boolean> {
 	const token = c.req.header(ADMIN_HEADER);
 	if (!isValidAdminToken(token)) return false;
 	return timingSafeEqual(await hashToken(token), party.admin_token_hash);
 }
 
-/** Loads the party and requires a valid `X-Party-Admin` token: 400/404 for the party, 403 otherwise. */
+/**
+ * True when the caller organises the party: the signed-in organiser account, or, for a legacy party
+ * nobody has claimed yet, a valid `X-Party-Admin` token. Never throws.
+ */
+export async function isAdmin(
+	c: Context<AppEnv>, party: Pick<PartyRow, "admin_token_hash" | "organiser_user_id">,
+): Promise<boolean> {
+	if (party.organiser_user_id) {
+		const user = await getSessionUser(c);
+		return user !== null && user.id === party.organiser_user_id;
+	}
+	return hasLegacyAdminToken(c, party);
+}
+
+/** Loads the party and requires the organiser (see {@link isAdmin}): 400/404 for the party, 403 otherwise. */
 export async function requireAdmin(c: Context<AppEnv>, partyId: string): Promise<PartyRow> {
 	const party = await requireParty(c, partyId);
-	if (!(await isAdmin(c, party))) throw apiError(403, "Only the organiser can do that. Open the organiser link on this device.");
+	if (!(await isAdmin(c, party))) {
+		throw apiError(403, party.organiser_user_id
+			? "Only the organiser can do that. Sign in with the organiser’s account."
+			: "Only the organiser can do that. Open the organiser link on this device.");
+	}
 	return party;
 }
 
 /**
- * The `party_members` row for the calling browser, or `undefined` if it has not joined (or sent no id).
- * A browser belongs to a member either as the member's own `browser_id` or as an extra device in
- * `member_devices` (e.g. the organiser's second device, 0012).
+ * The caller's `party_members` row, or `undefined` if they have not joined (or sent no identity).
+ * Resolution order:
+ *   1. the signed-in account's membership in this party (`party_members.user_id`, 0013), on any device;
+ *   2. the browser: the member's own `browser_id` or an extra device in `member_devices` (0012).
+ * While signed in, a browser match that belongs to a *different* account is ignored (a shared
+ * computer must not act as someone else). A browser match with no account is returned but never
+ * linked silently: linking happens through joining or a sign-in link.
  */
 export async function getMember(c: Context<AppEnv>, partyId: string): Promise<PartyMemberRow | undefined> {
 	const browserId = getBrowserId(c);
-	if (!browserId || !isValidUuid(partyId)) return undefined;
-	return findMemberByBrowser(requireDb(c), partyId, browserId);
+	if (!isValidUuid(partyId)) return undefined;
+	const user = await getSessionUser(c);
+	const db = requireDb(c);
+	if (user) {
+		const own = await findMemberByUser(db, partyId, user.id);
+		if (own) return own;
+	}
+	if (!browserId) return undefined;
+	const byBrowser = await findMemberByBrowser(db, partyId, browserId);
+	if (byBrowser && user && byBrowser.user_id && byBrowser.user_id !== user.id) return undefined;
+	return byBrowser;
+}
+
+/** The account's membership in a party, if any. */
+export async function findMemberByUser(db: D1Database, partyId: string, userId: string): Promise<PartyMemberRow | undefined> {
+	const row = await db.prepare("SELECT * FROM party_members WHERE party_id = ? AND user_id = ?")
+		.bind(partyId, userId).first<PartyMemberRow>();
+	return row ?? undefined;
 }
 
 /** The member a browser id belongs to within a party (own browser_id or a linked device). */

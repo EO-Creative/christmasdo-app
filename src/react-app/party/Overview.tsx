@@ -5,6 +5,7 @@ import { errorMessage } from "../lib/api";
 import { countdownLabel, daysUntil, formatDateTime, formatMoney, initials } from "../lib/format";
 import { useNow } from "../lib/hooks";
 import { getAdminToken } from "../lib/storage";
+import { DeletePartyCard, OtherDevicesCard, SecurePartyCard } from "./AccountCards";
 import { organiserUrl, partyInviteUrl } from "./links";
 import { PartyDetailsForm } from "./PartyDetailsForm";
 import { usePartyContext, usePartyTabs } from "./party-context";
@@ -12,12 +13,13 @@ import type { PartyMember } from "./types";
 
 /** The default party tab: details, countdown, invite, people and every feature's "at a glance" card. */
 export function Overview() {
-	const { party, partyId, isAdmin, me, tabHref } = usePartyContext();
+	const { party, partyId, isAdmin, organiserSecured, me, tabHref } = usePartyContext();
 	const tabs = usePartyTabs();
 	const now = useNow();
 	const [editing, setEditing] = useState(false);
 	const days = party.eventDate ? daysUntil(party.eventDate, now) : undefined;
-	const adminToken = isAdmin ? getAdminToken(partyId) : undefined;
+	// Organiser links only exist for legacy parties nobody has secured with an account yet.
+	const adminToken = isAdmin && !organiserSecured ? getAdminToken(partyId) : undefined;
 	const cards = tabs.filter((tab) => tab.overviewCard);
 
 	return (
@@ -68,6 +70,8 @@ export function Overview() {
 							shareTitle={party.name} shareText={`Join “${party.name}” on Christmas Do`} />
 					</section>
 
+					<SecurePartyCard />
+
 					{adminToken && (
 						<section className="card organiser-card" aria-labelledby="organiser-heading">
 							<h2 id="organiser-heading">Organiser link</h2>
@@ -80,6 +84,7 @@ export function Overview() {
 					)}
 
 					<MembersCard />
+					<OtherDevicesCard />
 				</div>
 			</div>
 
@@ -102,6 +107,8 @@ export function Overview() {
 					</div>
 				</section>
 			)}
+
+			<DeletePartyCard />
 		</div>
 	);
 }

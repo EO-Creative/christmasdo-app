@@ -1,3 +1,4 @@
+import { AccountMenu } from "../auth/AccountMenu";
 import { Link } from "./Link";
 
 export interface SiteHeaderProps {
@@ -13,9 +14,12 @@ export function SiteHeader({ snowOn, onToggleSnow }: SiteHeaderProps) {
 				<img src="/favicon.svg" alt="" width={32} height={32} />
 				<span>Christmas <em>Do</em></span>
 			</Link>
-			<button type="button" className="btn btn-ghost btn-sm snow-toggle" aria-pressed={snowOn} onClick={onToggleSnow}>
-				<span aria-hidden="true">❄︎</span> Snow {snowOn ? "on" : "off"}
-			</button>
+			<div className="site-header-actions">
+				<button type="button" className="btn btn-ghost btn-sm snow-toggle" aria-pressed={snowOn} onClick={onToggleSnow}>
+					<span aria-hidden="true">❄︎</span> <span className="snow-toggle-label">Snow </span>{snowOn ? "on" : "off"}
+				</button>
+				<AccountMenu />
+			</div>
 		</header>
 	);
 }

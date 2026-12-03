@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import app from "./index.ts";
+import { callApi, makeLegacyParty } from "./test-support/auth.mjs";
 import { createTestD1 } from "./test-support/sqlite-d1.mjs";
 
 const organiserBrowser = "11111111-1111-4111-8111-111111111111";
@@ -11,20 +12,7 @@ const priyaBrowser = "22222222-2222-4222-8222-222222222222";
 const strangerBrowser = "33333333-3333-4333-8333-333333333333";
 const browserFor = (index) => `5555555${index}-5555-4555-8555-555555555555`;
 
-async function call(DB, method, path, { body, browserId, adminToken } = {}) {
-	const response = await app.request(path, {
-		method,
-		headers: {
-			...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-			...(browserId ? { "X-Browser-Id": browserId } : {}),
-			...(adminToken ? { "X-Party-Admin": adminToken } : {}),
-		},
-		...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-	}, { DB });
-	const text = await response.text();
-	const isJson = (response.headers.get("content-type") ?? "").includes("json");
-	return { status: response.status, text, data: isJson && text ? JSON.parse(text) : undefined };
-}
+const call = callApi;
 
 /** Olivia (organiser) + Sam, Tom, Uma who joined themselves + Priya, added by the organiser. */
 async function setup() {
@@ -138,7 +126,9 @@ test("removal messages name the specific blocker and use the right person", asyn
 
 test("the organiser links a second device to their own member instead of creating a duplicate", async () => {
 	const ctx = await setup();
-	const { DB, adminToken, partyPath, people: { Olivia, Sam } } = ctx;
+	const { DB, partyPath, people: { Olivia, Sam } } = ctx;
+	// Organiser links (#admin=…&member=…) belong to legacy parties without an organiser account.
+	const adminToken = await makeLegacyParty(DB, ctx.party.id);
 	const devices = `${partyPath}/members/${Olivia.id}/devices`;
 
 	const before = await call(DB, "GET", partyPath, { browserId: organiserPhone, adminToken });
@@ -153,7 +143,7 @@ test("the organiser links a second device to their own member instead of creatin
 	assert.equal(other.status, 409);
 
 	const after = await call(DB, "GET", partyPath, { browserId: organiserPhone, adminToken });
-	assert.deepEqual(after.data.me, { id: Olivia.id, name: "Olivia" });
+	assert.deepEqual(after.data.me, { id: Olivia.id, name: "Olivia", hasAccount: false });
 	assert.equal(after.data.members.length, 5, "no duplicate Olivia");
 	assert.ok(!after.text.includes(organiserPhone));
 
@@ -178,7 +168,8 @@ test("the organiser links a second device to their own member instead of creatin
 
 test("a member linked only through a device counts as on the app; attaching a device-less row links it", async () => {
 	const ctx = await setup();
-	const { DB, adminToken, partyPath, people: { Priya } } = ctx;
+	const { DB, partyPath, people: { Priya } } = ctx;
+	const adminToken = await makeLegacyParty(DB, ctx.party.id);
 	// The organiser attaches this device to the device-less Priya row: it becomes the row's own device.
 	const linked = await call(DB, "POST", `${partyPath}/members/${Priya.id}/devices`, { adminToken, browserId: priyaBrowser });
 	assert.equal(linked.status, 201, linked.text);
@@ -212,7 +203,8 @@ test("joining by name is refused while a claimable row has that name; guest-add 
 
 test("party venue votes count once per member across devices; standalone voting is per browser", async () => {
 	const ctx = await setup();
-	const { DB, adminToken, partyPath, people: { Olivia } } = ctx;
+	const { DB, partyPath, people: { Olivia } } = ctx;
+	const adminToken = await makeLegacyParty(DB, ctx.party.id);
 	await call(DB, "POST", `${partyPath}/members/${Olivia.id}/devices`, { adminToken, browserId: organiserPhone });
 	const venue = (id) => ({ id, type: "node", lat: 53.96, lon: -1.08, category: "restaurant", distance: 100, tags: { name: id } });
 	const snapshot = {

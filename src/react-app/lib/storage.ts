@@ -82,6 +82,40 @@ export function consumeAdminHash(partyId: string): string | undefined {
 	return match[2] && isUuid(match[2]) ? match[2].toLowerCase() : undefined;
 }
 
+/* ----- Party draft (kept while a signed-out organiser signs in) ----- */
+
+export interface PartyDraft {
+	partyName: string;
+	yourName: string;
+	eventDate: string;
+	area: string;
+	areaLat: number | null;
+	areaLon: number | null;
+	budget: string;
+	savedAt: number;
+}
+
+const draftKey = "christmasdo-party-draft";
+/** A draft older than this is ignored (the magic link itself expires after 15 minutes). */
+const draftMaxAgeMs = 24 * 60 * 60 * 1000;
+
+function isPartyDraft(value: unknown): value is PartyDraft {
+	if (!value || typeof value !== "object") return false;
+	const draft = value as Record<string, unknown>;
+	return ["partyName", "yourName", "eventDate", "area", "budget"].every((key) => typeof draft[key] === "string") &&
+		typeof draft.savedAt === "number" &&
+		(draft.areaLat === null || typeof draft.areaLat === "number") && (draft.areaLon === null || typeof draft.areaLon === "number");
+}
+
+export function getPartyDraft(): PartyDraft | undefined {
+	const draft = readJsonStorage(draftKey, isPartyDraft);
+	return draft && Date.now() - draft.savedAt < draftMaxAgeMs ? draft : undefined;
+}
+
+export function savePartyDraft(draft: Omit<PartyDraft, "savedAt"> | null): void {
+	writeStorage(draftKey, draft ? JSON.stringify({ ...draft, savedAt: Date.now() }) : null);
+}
+
 /* ----- Recently viewed parties ----- */
 
 export interface RecentParty {

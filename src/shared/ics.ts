@@ -218,16 +218,8 @@ export function buildPartyCalendar({ party, items, partyUrl, now }: {
 /** Google rejects very long template URLs; keep the details comfortably short. */
 export const GOOGLE_DETAILS_MAX = 1000;
 
-/**
- * Origin for links we hand out (calendar feeds, party URLs): https://christmasdo.app in production;
- * otherwise the given origin forced to https, except localhost (local development).
- */
-export function publicOrigin(href: string): string {
-	const url = new URL(href);
-	if (url.hostname === "christmasdo.app" || url.hostname.endsWith(".christmasdo.app")) return "https://christmasdo.app";
-	const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-	return `${local ? url.protocol : "https:"}//${url.host}`;
-}
+/** Origin for links we hand out; moved to ./origin.ts (re-exported for existing callers). */
+export { publicOrigin } from "./origin.ts";
 
 /** A Google Calendar "create event" link for the whole evening (floating local times). */
 export function googleCalendarUrl({ party, items, partyUrl }: {

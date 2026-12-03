@@ -3,7 +3,7 @@
  *
  * Organiser-added guests start device-less (`party_members.browser_id IS NULL`) until someone claims
  * them. A member may also be linked to extra browsers through `member_devices` (0012, e.g. the
- * organiser's second device). Features that need the person to act themselves (date poll replies,
+ * organiser's second device) or to an account (`user_id`, 0013), which works from any signed-in device. Features that need the person to act themselves (date poll replies,
  * Secret Santa) use these helpers, so the definition lives in exactly one place. The client never sees
  * browser ids: features filter server-side (date poll) or send ids/flags derived from these helpers
  * (Santa `offAppMemberIds`, Guests `onApp`, party `members[].onApp`).
@@ -25,16 +25,18 @@ export function hasDeviceSql(alias = "party_members"): string {
 
 /**
  * SQL expression (0/1) that is true when the member row aliased `alias` is on the app: its own
- * browser_id is set or it has a linked device. `alias` must be a fixed identifier from code.
+ * browser_id is set, it has a linked device or it belongs to an account. `alias` must be a fixed
+ * identifier from code.
  */
 export function onAppSql(alias = "party_members"): string {
-	return `(${checkAlias(alias)}.browser_id IS NOT NULL OR ${hasDeviceSql(alias)})`;
+	const table = checkAlias(alias);
+	return `(${table}.browser_id IS NOT NULL OR ${table}.user_id IS NOT NULL OR ${hasDeviceSql(alias)})`;
 }
 
 /**
  * Row-level equivalent of `onAppSql` for a loaded member row. Rows loaded without `has_device` (see
- * {@link hasDeviceSql}) only count their own browser_id.
+ * {@link hasDeviceSql}) or `user_id` only count what they carry.
  */
-export function isOnApp(row: Pick<PartyMemberRow, "browser_id"> & { has_device?: number | null }): boolean {
-	return row.browser_id !== null || row.has_device === 1;
+export function isOnApp(row: Pick<PartyMemberRow, "browser_id" | "user_id"> & { has_device?: number | null }): boolean {
+	return row.browser_id !== null || (row.user_id !== undefined && row.user_id !== null) || row.has_device === 1;
 }

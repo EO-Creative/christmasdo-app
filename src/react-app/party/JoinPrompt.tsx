@@ -1,5 +1,6 @@
 import { useId, useState, type FormEvent } from "react";
 import { ClaimGuestPicker } from "../guests/ClaimGuestPicker";
+import { useAuth } from "../auth/auth-context";
 import { errorMessage } from "../lib/api";
 import { formatDateTime, formatMoney } from "../lib/format";
 import { usePartyContext } from "./party-context";
@@ -7,6 +8,7 @@ import { usePartyContext } from "./party-context";
 /** Shown instead of the tabs until this browser joins the party. */
 export function JoinPrompt() {
 	const { party, partyId, members, api, refresh, isAdmin } = usePartyContext();
+	const { user } = useAuth();
 	const [name, setName] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
@@ -49,7 +51,11 @@ export function JoinPrompt() {
 					<label htmlFor={inputId}>What should we call you?</label>
 					<input id={inputId} className="input" value={name} onChange={(event) => setName(event.target.value)}
 						maxLength={60} required autoComplete="nickname" placeholder="e.g. Sam from Accounts" aria-describedby={`${inputId}-hint`} />
-					<p className="field-hint" id={`${inputId}-hint`}>Shown to everyone in this party. No account or email needed.</p>
+					<p className="field-hint" id={`${inputId}-hint`}>
+						{user
+							? <>Shown to everyone in this party. You’re signed in, so you’ll be recognised on all your devices.</>
+							: <>Shown to everyone in this party. No account or email needed.</>}
+					</p>
 				</div>
 				<button type="submit" className="btn btn-primary btn-lg" disabled={busy || !name.trim()}>
 					{busy ? "Joining…" : "Join the party"}

@@ -4,7 +4,7 @@
  * prefixed with the feature name, and use only tokens from index.css.
  *
  * Layout   .page  .stack  .cluster  .form-grid  .section-title  .visually-hidden
- * Surfaces .card  .card-header  .card-lead  .tab-panel  .empty-state  .loading-card
+ * Surfaces .card  .card-header  .card-lead  .tab-panel  .empty-state  .loading-card  .danger-zone (destructive card)
  * Actions  .btn + .btn-primary | .btn-secondary | .btn-ghost | .btn-festive | .btn-danger, sizes .btn-sm .btn-lg .btn-block
  * Forms    .field (label + .input + .field-hint + .field-error)  .input  .input-affix  .optional
  * Data     .pill (+ .pill-festive .pill-gold .pill-primary)  .stat-row .stat .stat-value .stat-label  .avatar
@@ -97,6 +97,15 @@
 
 .card-header h3 {
 	font-size: var(--text-lg);
+}
+
+/* A card holding destructive actions (delete party, delete account). */
+.danger-zone {
+	border-color: var(--color-danger-border);
+}
+
+.danger-zone > h2 {
+	color: var(--color-danger-text);
 }
 
 .card-lead {

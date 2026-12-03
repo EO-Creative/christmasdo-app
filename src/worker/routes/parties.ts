@@ -1,9 +1,12 @@
 /**
  * Parties and party membership. Mounted at /api/parties.
  *
- *   POST   /api/parties                          create (returns the admin token once)
- *   GET    /api/parties/:partyId                 party, members, me, isAdmin
+ *   POST   /api/parties                          signed in: create; the account becomes the organiser
+ *   GET    /api/parties/:partyId                 party, members, me, isAdmin, organiserSecured
  *   PATCH  /api/parties/:partyId                 organiser-only partial update
+ *   DELETE /api/parties/:partyId                 organiser: delete the party and everything in it
+ *   POST   /api/parties/:partyId/claim-organiser signed in + legacy admin token: secure a legacy party
+ *                                                with this account (the old organiser link stops working)
  *   POST   /api/parties/:partyId/members         join / rename (idempotent per browser)
  *   POST   /api/parties/:partyId/members/:memberId/devices  organiser: link this browser to a member
  *   DELETE /api/parties/:partyId/members/:memberId  organiser, or the member themselves
@@ -11,12 +14,14 @@
 import { Hono } from "hono";
 import type { AppEnv } from "../types.ts";
 import { apiError, noStore, readJsonObject, rejectUnknownKeys, requireDb } from "../lib/http.ts";
+import { getSessionUser, requireUser } from "../lib/auth.ts";
 import { onAppSql } from "../lib/members.ts";
 import {
-	generateAdminToken, getMember, hashToken, isAdmin, requireAdmin, requireBrowserId, requireParty,
+	findMemberByBrowser, findMemberByUser, generateAdminToken, getBrowserId, getMember, hasLegacyAdminToken, hashToken, isAdmin,
+	requireAdmin, requireBrowserId, requireParty,
 } from "../lib/party-auth.ts";
 import {
-	MAX_DEVICES_PER_MEMBER, MAX_PARTY_MEMBERS, blockedRemovalMessage, loadMemberBlockers, toMemberDto,
+	MAX_DEVICES_PER_MEMBER, MAX_PARTY_MEMBERS, PARTY_COLUMNS, blockedRemovalMessage, loadMemberBlockers, toMemberDto,
 	toPartyDto, unlinkMemberDevices, type PartyMemberRow, type PartyRow,
 } from "../lib/parties.ts";
 import {
@@ -104,11 +109,13 @@ function assertCoherentDetails(details: PartyDetails): void {
 	}
 }
 
-async function listMembers(db: D1Database, partyId: string): Promise<(Pick<PartyMemberRow, "id" | "name"> & { on_app: number })[]> {
+type ListedMember = Pick<PartyMemberRow, "id" | "name"> & { on_app: number; has_account: number };
+
+async function listMembers(db: D1Database, partyId: string): Promise<ListedMember[]> {
 	const { results } = await db.prepare(
-		`SELECT m.id, m.name, ${onAppSql("m")} AS on_app FROM party_members m
+		`SELECT m.id, m.name, ${onAppSql("m")} AS on_app, m.user_id IS NOT NULL AS has_account FROM party_members m
 		WHERE m.party_id = ? ORDER BY m.created_at ASC, m.rowid ASC LIMIT ?`,
-	).bind(partyId, MAX_PARTY_MEMBERS).all<Pick<PartyMemberRow, "id" | "name"> & { on_app: number }>();
+	).bind(partyId, MAX_PARTY_MEMBERS).all<ListedMember>();
 	return results;
 }
 
@@ -135,6 +142,7 @@ function namesakeMessage(namesake: { name: string; claimable: number }): string 
 
 partyRoutes.post("/", async (c) => {
 	const db = requireDb(c);
+	const user = await requireUser(c, "Sign in to create a party: organisers need an account so only you can change it.");
 	const browserId = requireBrowserId(c);
 	const body = await readJsonObject(c, { invalidMessage: "Party details must be valid JSON." });
 	rejectUnknownKeys(body, [...detailFieldNames, "organiserName"]);
@@ -143,36 +151,39 @@ partyRoutes.post("/", async (c) => {
 	assertCoherentDetails(details);
 	const organiserName = requiredText(body.organiserName, "Your name", { max: 60 });
 
-	const adminToken = generateAdminToken();
 	const now = Date.now();
 	const party: PartyRow = {
 		id: crypto.randomUUID(),
 		...details,
-		admin_token_hash: await hashToken(adminToken),
+		// Organiser rights come from the account. The NOT NULL legacy column gets the hash of a random
+		// token nobody ever sees, so no X-Party-Admin token can match it.
+		admin_token_hash: await hashToken(generateAdminToken()),
 		active_search_id: null,
+		organiser_user_id: user.id,
 		created_at: now,
 		updated_at: now,
 	};
 	const member: PartyMemberRow = {
-		id: crypto.randomUUID(), party_id: party.id, browser_id: browserId, name: organiserName, created_at: now,
+		id: crypto.randomUUID(), party_id: party.id, browser_id: browserId, name: organiserName, created_at: now, user_id: user.id,
 	};
 
 	try {
 		await db.batch([
 			db.prepare(`INSERT INTO parties (id, name, event_date, start_time, area_label, area_lat, area_lon,
-				budget_per_head_pence, currency, notes, admin_token_hash, active_search_id, created_at, updated_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`).bind(
+				budget_per_head_pence, currency, notes, admin_token_hash, active_search_id, organiser_user_id, created_at, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`).bind(
 				party.id, party.name, party.event_date, party.start_time, party.area_label, party.area_lat, party.area_lon,
-				party.budget_per_head_pence, party.currency, party.notes, party.admin_token_hash, party.created_at, party.updated_at,
+				party.budget_per_head_pence, party.currency, party.notes, party.admin_token_hash, party.organiser_user_id,
+				party.created_at, party.updated_at,
 			),
-			db.prepare("INSERT INTO party_members (id, party_id, browser_id, name, created_at) VALUES (?, ?, ?, ?, ?)")
-				.bind(member.id, member.party_id, member.browser_id, member.name, member.created_at),
+			db.prepare("INSERT INTO party_members (id, party_id, browser_id, user_id, name, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+				.bind(member.id, member.party_id, member.browser_id, member.user_id, member.name, member.created_at),
 		]);
 	} catch {
 		throw apiError(503, "Could not create the party. Please try again.");
 	}
 	noStore(c);
-	return c.json({ party: toPartyDto(party), adminToken, member: toMemberDto(member) }, 201);
+	return c.json({ party: toPartyDto(party), member: toMemberDto(member) }, 201);
 });
 
 partyRoutes.get("/:partyId", async (c) => {
@@ -186,10 +197,69 @@ partyRoutes.get("/:partyId", async (c) => {
 	return c.json({
 		party: toPartyDto(party),
 		// onApp: false for organiser-added (or unlinked) names nobody has picked up on a device yet.
-		members: members.map((member) => ({ ...toMemberDto(member), onApp: member.on_app === 1 })),
-		me: me ? toMemberDto(me) : null,
+		// hasAccount: the member signed in from this party (never the email itself).
+		members: members.map((member) => ({ ...toMemberDto(member), onApp: member.on_app === 1, hasAccount: member.has_account === 1 })),
+		me: me ? { ...toMemberDto(me), hasAccount: Boolean(me.user_id) } : null,
 		isAdmin: admin,
+		// True once an organiser account runs the party (organiser links no longer apply).
+		organiserSecured: party.organiser_user_id !== null,
 	});
+});
+
+/** Organiser: deletes the party. Every feature table cascades from parties (or party_members). */
+partyRoutes.delete("/:partyId", async (c) => {
+	const db = requireDb(c);
+	const party = await requireAdmin(c, c.req.param("partyId"));
+	// The party's venue searches go too (their prompts and areas are party data); shortlists and votes
+	// cascade from searches.
+	await db.batch([
+		db.prepare("DELETE FROM searches WHERE party_id = ?").bind(party.id),
+		db.prepare("DELETE FROM parties WHERE id = ?").bind(party.id),
+	]);
+	noStore(c);
+	return c.json({ ok: true });
+});
+
+/**
+ * Secures a legacy party (organiser_user_id NULL) with the signed-in account. Requires the legacy
+ * admin token; rotates it to an unusable value so the old organiser link stops working, and links the
+ * caller's membership (this browser's, unless it belongs to another account) to the account.
+ */
+partyRoutes.post("/:partyId/claim-organiser", async (c) => {
+	const db = requireDb(c);
+	const user = await requireUser(c, "Sign in to secure this party with your account.");
+	const party = await requireParty(c, c.req.param("partyId"));
+	if (party.organiser_user_id === user.id) {
+		noStore(c);
+		return c.json({ party: toPartyDto(party), organiserSecured: true });
+	}
+	if (party.organiser_user_id) throw apiError(409, "This party is already secured by its organiser’s account.");
+	if (!(await hasLegacyAdminToken(c, party))) {
+		throw apiError(403, "Only the organiser can do that. Open the organiser link on this device first.");
+	}
+
+	let memberId: string | undefined;
+	if (!(await findMemberByUser(db, party.id, user.id))) {
+		const browserId = getBrowserId(c);
+		const byBrowser = browserId ? await findMemberByBrowser(db, party.id, browserId) : undefined;
+		if (byBrowser && !byBrowser.user_id) memberId = byBrowser.id;
+	}
+	const statements = [
+		db.prepare(`UPDATE parties SET organiser_user_id = ?, admin_token_hash = ?, updated_at = ?
+			WHERE id = ? AND organiser_user_id IS NULL AND admin_token_hash = ? RETURNING ${PARTY_COLUMNS}`)
+			.bind(user.id, await hashToken(generateAdminToken()), Date.now(), party.id, party.admin_token_hash),
+	];
+	if (memberId) {
+		statements.push(db.prepare(`UPDATE party_members SET user_id = ? WHERE id = ? AND party_id = ? AND user_id IS NULL
+			AND NOT EXISTS (SELECT 1 FROM party_members o WHERE o.party_id = ? AND o.user_id = ?)
+			AND EXISTS (SELECT 1 FROM parties WHERE id = ? AND organiser_user_id = ?)`)
+			.bind(user.id, memberId, party.id, party.id, user.id, party.id, user.id));
+	}
+	const [claimed] = await db.batch<PartyRow>(statements);
+	const updated = claimed.results[0];
+	if (!updated) throw apiError(409, "This party was just secured by someone else. Reload to see who runs it.");
+	noStore(c);
+	return c.json({ party: toPartyDto(updated), organiserSecured: true });
 });
 
 partyRoutes.patch("/:partyId", async (c) => {
@@ -236,35 +306,53 @@ partyRoutes.post("/:partyId/members", async (c) => {
 	rejectUnknownKeys(body, ["name"]);
 	const name = requiredText(body.name, "Your name", { max: 60 });
 
+	const user = await getSessionUser(c);
 	const existing = await getMember(c, party.id);
 	const namesake = await findDevicelessNamesake(db, party.id, name, existing?.id);
 	if (namesake) throw apiError(409, namesakeMessage(namesake));
 
 	if (existing) {
-		// Rename (works for any of the member's devices).
-		const renamed = await db.prepare("UPDATE party_members SET name = ? WHERE id = ? AND party_id = ? RETURNING id, name")
-			.bind(name, existing.id, party.id).first<Pick<PartyMemberRow, "id" | "name">>();
+		// Rename (works for any of the member's devices). Signed in on a browser whose membership has
+		// no account yet: joining links it to the account, so it is one person rather than a duplicate.
+		const userId = user?.id ?? null;
+		const renamed = await db.prepare(`
+			UPDATE party_members SET name = ?,
+				user_id = CASE WHEN user_id IS NULL AND ? IS NOT NULL
+					AND NOT EXISTS (SELECT 1 FROM party_members o WHERE o.party_id = ? AND o.user_id = ?)
+					THEN ? ELSE user_id END
+			WHERE id = ? AND party_id = ? RETURNING id, name
+		`).bind(name, userId, party.id, userId, userId, existing.id, party.id).first<Pick<PartyMemberRow, "id" | "name">>();
 		if (!renamed) throw apiError(404, "You are no longer part of this party.");
 		noStore(c);
 		return c.json({ member: toMemberDto(renamed) }, 200);
 	}
 
+	// Signed in on a browser that already belongs to someone else's account in this party: join as an
+	// account-only member (no browser), so the other person's row is never touched.
+	const memberBrowser = user && (await findMemberByBrowser(db, party.id, browserId)) ? null : browserId;
 	const newId = crypto.randomUUID();
 	// Insert (respecting the member cap and device-less namesakes) or, if this browser joined
 	// concurrently, rename that membership, atomically.
-	const member = await db.prepare(`
-		INSERT INTO party_members (id, party_id, browser_id, name, created_at, claimable)
-		SELECT ?, ?, ?, ?, ?, 0
-		WHERE ((SELECT COUNT(*) FROM party_members WHERE party_id = ?) < ?
-				OR EXISTS (SELECT 1 FROM party_members WHERE party_id = ? AND browser_id = ?))
-			AND NOT EXISTS (SELECT 1 FROM member_devices WHERE party_id = ? AND browser_id = ?)
-			AND NOT EXISTS (SELECT 1 FROM party_members m WHERE m.party_id = ? AND m.name = ? COLLATE NOCASE AND NOT ${onAppSql("m")})
-		ON CONFLICT (party_id, browser_id) DO UPDATE SET name = excluded.name
-		RETURNING id, name
-	`).bind(
-		newId, party.id, browserId, name, Date.now(), party.id, MAX_PARTY_MEMBERS, party.id, browserId,
-		party.id, browserId, party.id, name,
-	).first<Pick<PartyMemberRow, "id" | "name">>();
+	let member: Pick<PartyMemberRow, "id" | "name"> | null;
+	try {
+		member = await db.prepare(`
+			INSERT INTO party_members (id, party_id, browser_id, user_id, name, created_at, claimable)
+			SELECT ?, ?, ?, ?, ?, ?, 0
+			WHERE ((SELECT COUNT(*) FROM party_members WHERE party_id = ?) < ?
+					OR EXISTS (SELECT 1 FROM party_members WHERE party_id = ? AND browser_id = ?))
+				AND NOT EXISTS (SELECT 1 FROM member_devices WHERE party_id = ? AND browser_id = ?)
+				AND NOT EXISTS (SELECT 1 FROM party_members m WHERE m.party_id = ? AND m.name = ? COLLATE NOCASE AND NOT ${onAppSql("m")})
+			ON CONFLICT (party_id, browser_id) DO UPDATE SET name = excluded.name
+			RETURNING id, name
+		`).bind(
+			newId, party.id, memberBrowser, user?.id ?? null, name, Date.now(), party.id, MAX_PARTY_MEMBERS, party.id, memberBrowser,
+			party.id, memberBrowser, party.id, name,
+		).first<Pick<PartyMemberRow, "id" | "name">>();
+	} catch (error) {
+		// UNIQUE (party_id, user_id): this account joined concurrently from another device.
+		if (error instanceof Error && /UNIQUE constraint failed/i.test(error.message)) throw apiError(409, "You have already joined this party.");
+		throw error;
+	}
 	if (!member) {
 		const raced = await findDevicelessNamesake(db, party.id, name);
 		if (raced) throw apiError(409, namesakeMessage(raced));

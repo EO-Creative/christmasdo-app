@@ -27,12 +27,15 @@ src/worker/
   lib/http.ts                     apiError(), requireDb(), readJsonObject(), rejectUnknownKeys(), noStore()
   lib/validation.ts               isRecord, isValidUuid, requiredText/optionalText, date/time/lat/lon checks
   lib/party-auth.ts               requireParty/requireAdmin/getMember/requireMember/isAdmin, token hashing
+  lib/auth.ts                     accounts: getSessionUser/requireUser, session cookie, email/returnTo validation
+  lib/mailer.ts, lib/auth-email.ts  sendMail() over the EMAIL send_email binding; the sign-in email
   lib/parties.ts                  PartyRow/PartyMemberRow types, DTO mappers, MAX_PARTY_MEMBERS
   lib/members.ts                  onAppSql()/isOnApp(): the ONE definition of "on the app" (not a device-less guest)
   lib/money.ts                    formatPence() for human-readable money in error messages
   lib/geoapify.ts, lib/search-snapshot.ts   venue search internals
-  routes/                         one Hono sub-app per area: locations, interpret, venues, searches, parties
+  routes/                         one Hono sub-app per area: auth, locations, interpret, venues, searches, parties
   test-support/sqlite-d1.mjs      D1 adapter on node:sqlite for tests (all migrations applied)
+  test-support/auth.mjs           callApi(), signIn(), fakeEmail(), makeLegacyParty() for tests
 src/react-app/
   App.tsx                         shell + route switch; lib/router.ts is the tiny router
   index.css                       DESIGN TOKENS (colours, type, spacing, radii, shadows; light + dark)
@@ -40,7 +43,8 @@ src/react-app/
   components/                     shared UI: Link, LocationCombobox, CopyLinkField, SiteHeader, Snowfall
   lib/                            api.ts (requestJson), storage.ts (browser id, admin tokens), format.ts, hooks.ts
                                   (format.ts: formatLongDate/formatShortDate/formatDateTime — use them for every date)
-  landing/                        "/" landing + create-party form
+  auth/                           AuthProvider/useAuth, SignInForm, /sign-in, /auth/verify, /account, header AccountMenu
+  landing/                        "/" landing + create-party form (signed-out drafts resume after sign-in)
   party/                          PartyProvider/party-context (PartyContext), PartyPage, JoinPrompt, Overview, tabs.tsx
   venues/                         VenueFinder (standalone + embedded), VenuesTab, VenuesOverviewCard, map
 ```
@@ -53,15 +57,31 @@ src/react-app/
 | `/venues`, legacy `/?share=<searchId>` | Standalone venue finder; `?share=` opens a shared shortlist |
 | `/p/:partyId` | Party overview tab |
 | `/p/:partyId/:tabId` | Any registered tab |
-| `/p/:partyId#admin=<token>` | Organiser link: token is stored in localStorage and stripped from the URL |
+| `/p/:partyId#admin=<token>` | Legacy organiser link (unclaimed parties only): token is stored in localStorage and stripped from the URL |
+| `/sign-in?returnTo=<path>` | Request a magic link |
+| `/auth/verify?token=<token>` | Magic link target: strips the token, POSTs it, then goes to `returnTo` (default `/account`) |
+| `/account` | Profile, parties, sign out, delete account |
 
 Cloudflare serves `index.html` for unknown navigation paths (`not_found_handling: single-page-application`).
 
 ### Identity and auth model
 
+- **Users and sessions** (0013): passwordless magic links (`/api/auth/*`, routes/auth.ts). `users` (email,
+  lower-cased, only ever returned to its owner by `GET /api/auth/me`), `sessions` (cookie
+  `__Host-cd_session`, 30 days, sliding), `magic_links` (15 minutes, single use). Tokens are stored as
+  SHA-256 only. Resolve the caller with `getSessionUser(c)` (cached per request, never throws) or
+  `requireUser(c)` (401). Never log emails or tokens; party/guest DTOs may expose `hasAccount` at most.
+- **Accounts are required for organisers, optional for invitees.** `parties.organiser_user_id` is the
+  organiser; `party_members.user_id` links a member to an account (unique per party). A signed-in user is
+  their member on every device. Membership is linked only by joining while signed in, by claiming a
+  guest row while signed in, or by a magic link requested with `{ partyId, memberId }` for the caller's
+  own membership — never silently because a browser matches.
+- **CSRF**: every non-GET `/api/*` request with an `Origin` header must come from this origin or
+  https://christmasdo.app (index.ts middleware). Keep bodies JSON.
 - **Browser id**: random UUID in localStorage `christmasdo-voter-id` (`getBrowserId()`), sent as
   `X-Browser-Id`. It is also the shortlist `voterId`. Lightweight, link-based identity, not sign-in.
-- **Member**: a `party_members` row binding a browser id to a display name. `me` in the client. A member
+- **Member**: a `party_members` row binding a browser id and/or an account to a display name. `me` in the client. `getMember`
+  checks the signed-in account's membership first, then the browser (a browser row owned by a *different* account is ignored). A member
   may have extra devices in `member_devices` (0012; e.g. the organiser's phone, linked via the organiser
   link `#admin=<token>&member=<memberId>` → `POST /members/:id/devices`). Always resolve the caller with
   `getMember` and test "on the app" with `onAppSql()`/`isOnApp()` (lib/members.ts; rows for `isOnApp` need `hasDeviceSql() AS has_device`) — never `browser_id IS NOT NULL`.
@@ -72,9 +92,15 @@ Cloudflare serves `index.html` for unknown navigation paths (`not_found_handling
   the member is in a drawn Secret Santa.
 - **Venue votes** on a party's search are stored per member (`member:<memberId>`), so a member's devices
   share one vote; standalone searches stay per browser.
-- **Organiser/admin**: creating a party returns `adminToken` once; only its SHA-256 is stored. The client
-  keeps it in localStorage `christmasdo-admin:<partyId>` and sends `X-Party-Admin`. Membership does
-  **not** imply admin and admin does not imply membership.
+- **Organiser/admin**: `isAdmin(c, party)` is true for the signed-in `organiser_user_id`. Legacy parties
+  (`organiser_user_id IS NULL`, created before accounts) still accept the `X-Party-Admin` token
+  (localStorage `christmasdo-admin:<partyId>`, SHA-256 stored) until `POST /api/parties/:id/claim-organiser`
+  ties them to the account and rotates the hash to an unusable value. New parties get no token at all.
+  Features never check tokens or sessions themselves: use `requireAdmin`/`isAdmin`/`getMember`, which
+  handle both. Membership does **not** imply admin. With a legacy token, admin does not imply
+  membership; a signed-in organiser is normally also their own member.
+- **Deleting a party** (`DELETE /api/parties/:id`, organiser) cascades through every feature table and
+  deletes the party's venue searches; keep new feature tables cascading from `parties`.
 - Anyone with the party id can read it and join. Treat party data as visible to everyone invited.
 - **Member removal is guarded by foreign keys.** Feature tables that must not lose data when someone
   leaves (budget expenses/shares/payments, Secret Santa assignments) reference `party_members` with the
@@ -173,33 +199,34 @@ Auth helpers (`src/worker/lib/party-auth.ts`):
 | `requireParty(c, partyId)` | `PartyRow` | 400 bad id, 404 missing |
 | `requireMember(c, partyId)` | caller's `PartyMemberRow` | 400/404, 403 "Join this party first." |
 | `getMember(c, partyId)` | row or `undefined` | 400 malformed `X-Browser-Id` |
-| `requireAdmin(c, partyId)` | `PartyRow` | 400/404, 403 without a valid `X-Party-Admin` |
-| `isAdmin(c, party)` | `boolean` | never |
+| `requireAdmin(c, partyId)` | `PartyRow` | 400/404, 403 unless the caller is the organiser |
+| `isAdmin(c, party)` | `boolean` (session organiser, or legacy token on unclaimed parties) | never |
+| `getSessionUser(c)` / `requireUser(c)` (lib/auth.ts) | signed-in user or `null` | `requireUser`: 401 |
 | `requireBrowserId(c)` / `getBrowserId(c)` | browser UUID | 400 missing/malformed |
 
 Always scope queries by `party_id` from the helper result, never from the request body.
 
 ### 3. Tests (harness)
 
-Add `src/worker/<feature>.test.mjs`. Use the real-SQL harness; `parties.test.mjs` shows the full pattern
-(including a `call()` helper and identity headers).
+Add `src/worker/<feature>.test.mjs`. Use the real-SQL harness; `parties.test.mjs` shows the full pattern.
+Use `callApi` from `test-support/auth.mjs` as your `call()` helper: `POST /api/parties` without a
+credential signs in a fresh organiser and returns that session cookie as `data.adminToken`, which you pass
+back as `adminToken` (a cookie is sent as `Cookie`, a legacy token as `X-Party-Admin`). `signIn(DB)` gives a
+session cookie, `fakeEmail()` a capturing EMAIL binding, `makeLegacyParty(DB, id)` a pre-accounts party.
 
 ```js
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import app from "./index.ts";
+import { callApi } from "./test-support/auth.mjs";
 import { createTestD1 } from "./test-support/sqlite-d1.mjs";
 
 const browserId = "11111111-1111-4111-8111-111111111111";
 
 test("members can add wishlist items", async () => {
 	const DB = createTestD1(); // fresh in-memory DB, every migration applied, foreign keys on
-	const created = await app.request("/api/parties", {
-		method: "POST",
-		headers: { "Content-Type": "application/json", "X-Browser-Id": browserId },
-		body: JSON.stringify({ name: "Test Do", organiserName: "Olivia" }),
-	}, { DB });
-	const { party, adminToken } = await created.json();
+	const created = await callApi(DB, "POST", "/api/parties", { browserId, body: { name: "Test Do", organiserName: "Olivia" } });
+	const { party, adminToken } = created.data; // adminToken: the organiser's session cookie
 
 	const response = await app.request(`/api/parties/${party.id}/wishlist`, {
 		method: "POST",
@@ -242,7 +269,7 @@ export function WishlistTab() {
 }
 ```
 
-`api(path, init)` attaches `X-Browser-Id` and `X-Party-Admin`, encodes `json`, and throws
+`api(path, init)` attaches `X-Browser-Id` and `X-Party-Admin` (the session cookie goes automatically), encodes `json`, and throws
 `ApiRequestError` (`.message` = server `{ error }`, `.status`). Call `refresh()` after changing anything
 shown in the party header/overview (party details, members).
 

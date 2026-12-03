@@ -102,7 +102,7 @@ function parseMemberId(value: unknown, label = "The member id"): string {
 
 async function loadPartyMember(db: D1Database, partyId: string, memberId: string): Promise<PartyMemberRow & { has_device: number }> {
 	// has_device: linked through member_devices (0012), so isOnApp() counts multi-device members.
-	const member = await db.prepare(`SELECT m.id, m.party_id, m.browser_id, m.name, m.created_at, ${hasDeviceSql("m")} AS has_device
+	const member = await db.prepare(`SELECT m.id, m.party_id, m.browser_id, m.user_id, m.name, m.created_at, ${hasDeviceSql("m")} AS has_device
 		FROM party_members m WHERE m.id = ? AND m.party_id = ?`)
 		.bind(memberId, partyId).first<PartyMemberRow & { has_device: number }>();
 	if (!member) throw apiError(404, "That person is not part of this party.");

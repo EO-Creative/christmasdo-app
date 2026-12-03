@@ -13,12 +13,19 @@ export type Route =
 	| { name: "venues" }
 	/** `/p/:partyId` (overview) or `/p/:partyId/:tabId`. */
 	| { name: "party"; partyId: string; tabId?: string }
+	/** `/sign-in?returnTo=…`, `/auth/verify?token=…` (magic link), `/account`. */
+	| { name: "sign-in" }
+	| { name: "verify" }
+	| { name: "account" }
 	| { name: "not-found" };
 
 export function parseRoute(pathname: string, search: string): Route {
 	const path = pathname.replace(/\/+$/, "") || "/";
 	if (path === "/") return new URLSearchParams(search).get("share") ? { name: "venues" } : { name: "landing" };
 	if (path === "/venues") return { name: "venues" };
+	if (path === "/sign-in") return { name: "sign-in" };
+	if (path === "/auth/verify") return { name: "verify" };
+	if (path === "/account") return { name: "account" };
 	const party = /^\/p\/([^/]+)(?:\/([^/]+))?$/.exec(path);
 	if (party) {
 		const partyId = decodeURIComponent(party[1]);

@@ -17,9 +17,13 @@ export interface RequestJsonOptions {
 	failureMessage?: string;
 }
 
-/** Fetches JSON and throws {@link ApiRequestError} with the server's `{ error }` text on failure. */
+/**
+ * Fetches JSON and throws {@link ApiRequestError} with the server's `{ error }` text on failure.
+ * Same-origin credentials (the HttpOnly session cookie) are always sent; a 401 means "sign in first"
+ * and carries the server's friendly message.
+ */
 export async function requestJson<T>(url: string, init?: RequestInit, options: RequestJsonOptions = {}): Promise<T> {
-	const response = await fetch(url, init);
+	const response = await fetch(url, { credentials: "same-origin", ...init });
 	let data: unknown;
 	try {
 		data = await response.json();
@@ -28,7 +32,8 @@ export async function requestJson<T>(url: string, init?: RequestInit, options: R
 	}
 	if (!response.ok) {
 		const message = data && typeof data === "object" && "error" in data && typeof data.error === "string" ? data.error : "";
-		throw new ApiRequestError(message || (options.failureMessage ?? "Something went wrong. Please try again."), response.status);
+		const fallback = response.status === 401 ? "Please sign in first." : options.failureMessage ?? "Something went wrong. Please try again.";
+		throw new ApiRequestError(message || fallback, response.status);
 	}
 	return data as T;
 }

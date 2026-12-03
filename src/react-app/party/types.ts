@@ -21,6 +21,8 @@ export interface PartyMember {
 	name: string;
 	/** In GET /api/parties/:id `members` only: false for names nobody has picked up on a device yet. */
 	onApp?: boolean;
+	/** GET /api/parties/:id: the member signed in with an email (never the email itself). */
+	hasAccount?: boolean;
 }
 
 /** GET /api/parties/:id */
@@ -29,12 +31,13 @@ export interface PartyResponse {
 	members: PartyMember[];
 	me: PartyMember | null;
 	isAdmin: boolean;
+	/** True once an organiser account runs the party; false for legacy parties run by an organiser link. */
+	organiserSecured: boolean;
 }
 
-/** POST /api/parties */
+/** POST /api/parties (requires a signed-in organiser; no admin token is issued any more). */
 export interface CreatePartyResponse {
 	party: Party;
-	adminToken: string;
 	member: PartyMember;
 }
 

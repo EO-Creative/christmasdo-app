@@ -14,8 +14,11 @@ export interface PartyRow {
 	budget_per_head_pence: number | null;
 	currency: string;
 	notes: string | null;
+	/** SHA-256 of the legacy organiser token. Parties with an organiser account store an unusable random value. */
 	admin_token_hash: string;
 	active_search_id: string | null;
+	/** 0013: the organiser's account. NULL for legacy parties still run with the X-Party-Admin token. */
+	organiser_user_id: string | null;
 	created_at: number;
 	updated_at: number;
 }
@@ -29,6 +32,8 @@ export interface PartyMemberRow {
 	created_at: number;
 	/** 0012: 1 while a device-less row may be picked by "I'm <name>"; 0 once it has ever been claimed. */
 	claimable?: 0 | 1;
+	/** 0013: the member's account, when they signed in from this party (or created it). */
+	user_id?: string | null;
 }
 
 /** Public party shape returned by the API. Never includes the admin token hash. */
@@ -55,7 +60,7 @@ export interface PartyMemberDto {
 }
 
 export const PARTY_COLUMNS = `id, name, event_date, start_time, area_label, area_lat, area_lon, budget_per_head_pence,
-	currency, notes, admin_token_hash, active_search_id, created_at, updated_at`;
+	currency, notes, admin_token_hash, active_search_id, organiser_user_id, created_at, updated_at`;
 
 export function toPartyDto(row: PartyRow): PartyDto {
 	return {
@@ -146,7 +151,8 @@ export function blockedRemovalMessage(
 }
 
 /**
- * Detaches every device from a member (party_members.browser_id and member_devices) and takes them out
+ * Detaches every device from a member (party_members.browser_id, member_devices and the linked account,
+ * user_id) and takes them out
  * of an undrawn Secret Santa, atomically. Refuses (returns false) while the member is in a drawn Secret
  * Santa, so a drawn participant can't vanish and their match can't pass to whoever links the row next.
  * `reopen` (organiser only) makes the row claimable again and clears notes the member wrote
@@ -160,7 +166,7 @@ export async function unlinkMemberDevices(
 	const guard = [partyId, memberId, memberId];
 	const [updated] = await db.batch([
 		db.prepare(`
-			UPDATE party_members SET browser_id = NULL, claimable = ?,
+			UPDATE party_members SET browser_id = NULL, user_id = NULL, claimable = ?,
 				dietary_notes = CASE WHEN ? = 1 AND dietary_notes_by_organiser = 0 THEN NULL ELSE dietary_notes END,
 				accessibility_notes = CASE WHEN ? = 1 AND accessibility_notes_by_organiser = 0 THEN NULL ELSE accessibility_notes END
 			WHERE id = ? AND party_id = ? AND ${notInDraw}

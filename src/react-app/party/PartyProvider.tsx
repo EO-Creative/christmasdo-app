@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useAuth } from "../auth/auth-context";
 import { Link } from "../components/Link";
 import { ApiRequestError, errorMessage, requestJson } from "../lib/api";
 import { consumeAdminHash, getAdminToken, getBrowserId, rememberParty } from "../lib/storage";
@@ -14,6 +15,9 @@ type LoadState =
 /** Loads a party and provides {@link PartyContext}; renders loading and error states itself. */
 export function PartyProvider({ partyId, children }: { partyId: string; children: ReactNode }) {
 	const [state, setState] = useState<LoadState>({ status: "loading" });
+	// Reload when the account changes (signing in recognises your membership on this device).
+	const { user } = useAuth();
+	const userId = user === undefined ? undefined : user?.id ?? null;
 	const browserId = useMemo(() => getBrowserId(), []);
 	// Member id from an organiser link (`#admin=…&member=…`): link this device to it once loaded.
 	const pendingDeviceMember = useRef<string | undefined>(undefined);
@@ -57,7 +61,15 @@ export function PartyProvider({ partyId, children }: { partyId: string; children
 		const memberFromLink = consumeAdminHash(partyId);
 		if (memberFromLink) pendingDeviceMember.current = memberFromLink;
 		setState({ status: "loading" });
+	}, [partyId]);
+
+	useEffect(() => {
+		// Wait for the account check so a signed-in member isn't shown the join prompt first.
+		if (userId === undefined) return;
 		void refresh();
+	}, [refresh, userId]);
+
+	useEffect(() => {
 		const onVisible = () => {
 			if (document.visibilityState === "visible") void refresh();
 		};
@@ -72,6 +84,7 @@ export function PartyProvider({ partyId, children }: { partyId: string; children
 		members: state.data.members,
 		me: state.data.me,
 		isAdmin: state.data.isAdmin,
+		organiserSecured: state.data.organiserSecured,
 		browserId,
 		api,
 		refresh,

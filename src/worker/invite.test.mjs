@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import app from "./index.ts";
 import { injectHeadTagsString } from "./lib/invite-html.ts";
+import { signedInHeaders } from "./test-support/auth.mjs";
 import { createTestD1 } from "./test-support/sqlite-d1.mjs";
 
 const organiserBrowser = "11111111-1111-4111-8111-111111111111";
@@ -39,7 +40,7 @@ function fakeAssets() {
 async function createParty(DB, body) {
 	const response = await app.request("/api/parties", {
 		method: "POST",
-		headers: { "Content-Type": "application/json", "X-Browser-Id": organiserBrowser },
+		headers: { "Content-Type": "application/json", "X-Browser-Id": organiserBrowser, ...(await signedInHeaders(DB)) },
 		body: JSON.stringify({ organiserName: "Olivia", ...body }),
 	}, { DB });
 	assert.equal(response.status, 201);

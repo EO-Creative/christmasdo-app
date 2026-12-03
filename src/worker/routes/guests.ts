@@ -20,6 +20,7 @@ import { Hono, type Context } from "hono";
 import type { AppEnv } from "../types.ts";
 import { apiError, noStore, readJsonObject, rejectUnknownKeys, requireDb } from "../lib/http.ts";
 import { hasDeviceSql, isOnApp, onAppSql } from "../lib/members.ts";
+import { getSessionUser } from "../lib/auth.ts";
 import { getMember, isAdmin, requireAdmin, requireBrowserId, requireMember, requireParty } from "../lib/party-auth.ts";
 import {
 	MAX_PARTY_MEMBERS, toMemberDto, unlinkMemberDevices, type PartyMemberRow, type PartyRow,
@@ -81,7 +82,7 @@ export interface GuestListResponse {
 
 const GUEST_COLUMNS = `id, party_id, browser_id, name, created_at, rsvp, dietary, dietary_notes, accessibility_notes,
 	plus_ones, rsvp_updated_at, added_by_organiser, dietary_notes_by_organiser, accessibility_notes_by_organiser, claimable,
-	${hasDeviceSql()} AS has_device`;
+	user_id, ${hasDeviceSql()} AS has_device`;
 
 function toGuestDto(row: GuestRow, viewer: { memberId?: string; admin: boolean }): GuestDto {
 	const isMe = row.id === viewer.memberId;
@@ -357,21 +358,25 @@ guestRoutes.post("/:memberId/claim", async (c) => {
 	const party = await requireParty(c, c.req.param("partyId")!);
 	const memberId = requireMemberId(c);
 	if (await getMember(c, party.id)) throw apiError(409, "You have already joined this party on this device.");
+	// Signed in: the claimed row also belongs to the account (any of its devices is this guest).
+	const user = await getSessionUser(c);
 
 	let claimed: Pick<PartyMemberRow, "id" | "name"> | null;
 	try {
-		// Atomic: only a claimable row with no device, and only if this browser still has no membership.
-		// Claiming closes the row for good (claimable = 0); only the organiser can re-open it.
+		// Atomic: only a claimable row with no device or account, and only if this browser still has no
+		// membership. Claiming closes the row for good (claimable = 0); only the organiser can re-open it.
 		claimed = await db.prepare(`
-			UPDATE party_members SET browser_id = ?, claimable = 0
-			WHERE id = ? AND party_id = ? AND browser_id IS NULL AND claimable = 1
+			UPDATE party_members SET browser_id = ?, user_id = ?, claimable = 0
+			WHERE id = ? AND party_id = ? AND browser_id IS NULL AND user_id IS NULL AND claimable = 1
 				AND NOT EXISTS (SELECT 1 FROM member_devices WHERE member_id = party_members.id)
 				AND NOT EXISTS (SELECT 1 FROM party_members WHERE party_id = ? AND browser_id = ?)
 				AND NOT EXISTS (SELECT 1 FROM member_devices WHERE party_id = ? AND browser_id = ?)
 			RETURNING id, name
-		`).bind(browserId, memberId, party.id, party.id, browserId, party.id, browserId).first<Pick<PartyMemberRow, "id" | "name">>();
+		`).bind(browserId, user?.id ?? null, memberId, party.id, party.id, browserId, party.id, browserId)
+			.first<Pick<PartyMemberRow, "id" | "name">>();
 	} catch (error) {
-		// UNIQUE (party_id, browser_id): this browser joined concurrently. Anything else is a real failure.
+		// UNIQUE (party_id, browser_id) or (party_id, user_id): this browser or account joined
+		// concurrently. Anything else is a real failure.
 		if (error instanceof Error && /UNIQUE constraint failed/i.test(error.message)) {
 			throw apiError(409, "You have already joined this party on this device.");
 		}

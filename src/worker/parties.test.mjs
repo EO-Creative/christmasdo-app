@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Hono } from "hono";
 import app from "./index.ts";
-import { hashToken, requireAdmin, requireMember, timingSafeEqual } from "./lib/party-auth.ts";
+import { requireAdmin, requireMember, timingSafeEqual } from "./lib/party-auth.ts";
+import { callApi, makeLegacyParty, signIn } from "./test-support/auth.mjs";
 import { createTestD1 } from "./test-support/sqlite-d1.mjs";
 
 const organiserBrowser = "11111111-1111-4111-8111-111111111111";
@@ -10,21 +11,7 @@ const guestBrowser = "22222222-2222-4222-8222-222222222222";
 const strangerBrowser = "33333333-3333-4333-8333-333333333333";
 const missingParty = "44444444-4444-4444-8444-444444444444";
 
-/** Sends a JSON request to the Worker with the given D1 database and optional identity headers. */
-async function call(DB, method, path, { body, browserId, adminToken, headers = {} } = {}) {
-	const response = await app.request(path, {
-		method,
-		headers: {
-			...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-			...(browserId ? { "X-Browser-Id": browserId } : {}),
-			...(adminToken ? { "X-Party-Admin": adminToken } : {}),
-			...headers,
-		},
-		...(body !== undefined ? { body: typeof body === "string" ? body : JSON.stringify(body) } : {}),
-	}, { DB });
-	const text = await response.text();
-	return { status: response.status, headers: response.headers, text, data: text ? JSON.parse(text) : undefined };
-}
+const call = callApi;
 
 async function createParty(DB, overrides = {}) {
 	const response = await call(DB, "POST", "/api/parties", {
@@ -72,14 +59,23 @@ test("test D1 applies every migration with foreign keys and D1 result shapes", a
 	await assert.rejects(DB.prepare("INSERT INTO party_members (id, party_id, name, created_at) VALUES ('m', 'nope', 'x', 1)").run(), /FOREIGN KEY/);
 });
 
-test("creating a party returns the admin token once, stores only its hash and adds the organiser", async () => {
+test("creating a party needs a signed-in organiser, issues no admin token and adds the organiser", async () => {
 	const DB = createTestD1();
-	const created = await createParty(DB, {
-		eventDate: "2026-12-18", startTime: "19:30", areaLabel: "Leeds, UK", areaLat: 53.8, areaLon: -1.55,
-		budgetPerHeadPence: 4500, notes: "Dress code: festive jumpers\nBring a secret santa gift.",
+	const body = { name: "Acme Christmas Do", organiserName: "Olivia" };
+	const signedOut = await call(DB, "POST", "/api/parties", { browserId: organiserBrowser, headers: { Cookie: "" }, body });
+	assert.equal(signedOut.status, 401);
+	assert.match(signedOut.data.error, /Sign in/);
+	assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM parties").get().n, 0);
+
+	const cookie = await signIn(DB, "olivia@example.com");
+	const response = await call(DB, "POST", "/api/parties", {
+		browserId: organiserBrowser, headers: { Cookie: cookie },
+		body: { ...body, eventDate: "2026-12-18", startTime: "19:30", areaLabel: "Leeds, UK", areaLat: 53.8, areaLon: -1.55,
+			budgetPerHeadPence: 4500, notes: "Dress code: festive jumpers\nBring a secret santa gift." },
 	});
-	assert.match(created.adminToken, /^[\w-]{43}$/);
-	assert.deepEqual(Object.keys(created).sort(), ["adminToken", "member", "party"]);
+	assert.equal(response.status, 201, response.text);
+	const created = response.data;
+	assert.deepEqual(Object.keys(created).sort(), ["member", "party"], "no admin token for account-run parties");
 	assert.equal(created.party.name, "Acme Christmas Do");
 	assert.equal(created.party.eventDate, "2026-12-18");
 	assert.equal(created.party.startTime, "19:30");
@@ -89,11 +85,14 @@ test("creating a party returns the admin token once, stores only its hash and ad
 	assert.equal(created.member.name, "Olivia");
 	assert.ok(!JSON.stringify(created.party).includes("hash"));
 
+	const user = DB.sqlite.prepare("SELECT id FROM users WHERE email = 'olivia@example.com'").get();
 	const row = DB.sqlite.prepare("SELECT * FROM parties").get();
-	assert.equal(row.admin_token_hash, await hashToken(created.adminToken));
-	assert.notEqual(row.admin_token_hash, created.adminToken);
+	assert.equal(row.organiser_user_id, user.id);
+	assert.match(row.admin_token_hash, /^[\da-f]{64}$/, "an unusable random hash fills the legacy column");
+	assert.ok(!response.text.includes("@") && !response.text.includes("hash"));
 	const member = DB.sqlite.prepare("SELECT * FROM party_members").get();
 	assert.equal(member.browser_id, organiserBrowser);
+	assert.equal(member.user_id, user.id);
 	assert.equal(member.id, created.member.id);
 });
 
@@ -142,14 +141,15 @@ test("reading a party reports members, the caller's membership and admin status 
 	const anonymous = await call(DB, "GET", `/api/parties/${party.id}`);
 	assert.equal(anonymous.status, 200);
 	assert.equal(anonymous.headers.get("Cache-Control"), "no-store");
-	assert.deepEqual(anonymous.data.members, [{ id: member.id, name: "Olivia", onApp: true }]);
+	assert.deepEqual(anonymous.data.members, [{ id: member.id, name: "Olivia", onApp: true, hasAccount: true }]);
+	assert.equal(anonymous.data.organiserSecured, true);
 	assert.equal(anonymous.data.me, null);
 	assert.equal(anonymous.data.isAdmin, false);
 	assert.equal(anonymous.data.party.activeSearchId, null);
 	assert.ok(!anonymous.text.includes("admin_token") && !anonymous.text.includes(organiserBrowser));
 
 	const organiser = await call(DB, "GET", `/api/parties/${party.id}`, { browserId: organiserBrowser, adminToken });
-	assert.deepEqual(organiser.data.me, { id: member.id, name: "Olivia" });
+	assert.deepEqual(organiser.data.me, { id: member.id, name: "Olivia", hasAccount: true });
 	assert.equal(organiser.data.isAdmin, true);
 
 	const wrongToken = await call(DB, "GET", `/api/parties/${party.id}`, { adminToken: "A".repeat(43) });
@@ -212,7 +212,7 @@ test("joining is idempotent per browser, renames, and respects the member cap", 
 	assert.equal(renamed.data.member.id, joined.data.member.id);
 
 	const view = await call(DB, "GET", `/api/parties/${party.id}`, { browserId: guestBrowser });
-	assert.deepEqual(view.data.me, { id: joined.data.member.id, name: "Gus the Elf" });
+	assert.deepEqual(view.data.me, { id: joined.data.member.id, name: "Gus the Elf", hasAccount: false });
 	assert.deepEqual(view.data.members.map((member) => member.name), ["Olivia", "Gus the Elf"]);
 
 	const insert = DB.sqlite.prepare("INSERT INTO party_members (id, party_id, browser_id, name, created_at) VALUES (?, ?, NULL, ?, ?)");
@@ -241,7 +241,7 @@ test("members can leave, the organiser can remove anyone, and others cannot", as
 	assert.equal((await call(DB, "DELETE", path(gus.id), { browserId: guestBrowser })).status, 200, "self-removal");
 	assert.equal((await call(DB, "DELETE", path(sam.id), { adminToken })).status, 200, "organiser removal");
 	const view = await call(DB, "GET", `/api/parties/${party.id}`, { browserId: guestBrowser });
-	assert.deepEqual(view.data.members, [{ id: organiser.id, name: "Olivia", onApp: true }]);
+	assert.deepEqual(view.data.members, [{ id: organiser.id, name: "Olivia", onApp: true, hasAccount: true }]);
 	assert.equal(view.data.me, null);
 
 	DB.sqlite.prepare("DELETE FROM parties WHERE id = ?").run(party.id);
@@ -313,8 +313,11 @@ test("auth helpers compose into feature routes with consistent JSON errors", asy
 	assert.equal((await request("GET", party.id)).status, 403);
 	assert.equal((await request("GET", missingParty, { "X-Browser-Id": guestBrowser })).status, 404);
 	assert.equal((await request("GET", "bad", { "X-Browser-Id": guestBrowser })).status, 400);
-	assert.deepEqual(await request("POST", party.id, { "X-Party-Admin": adminToken }), { status: 200, data: { id: party.id } });
+	assert.deepEqual(await request("POST", party.id, { Cookie: adminToken }), { status: 200, data: { id: party.id } });
+	assert.deepEqual(await request("GET", party.id, { Cookie: adminToken }), { status: 200, data: { hello: "Olivia" } }, "the account is the member");
 	assert.equal((await request("POST", party.id, { "X-Browser-Id": organiserBrowser })).status, 403);
+	const legacyToken = await makeLegacyParty(DB, party.id);
+	assert.deepEqual(await request("POST", party.id, { "X-Party-Admin": legacyToken }), { status: 200, data: { id: party.id } });
 
 	assert.equal(timingSafeEqual("abc", "abc"), true);
 	assert.equal(timingSafeEqual("abc", "abd"), false);

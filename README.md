@@ -1,17 +1,25 @@
 # Christmas Do
 
-[christmasdo.app](https://christmasdo.app) is a planner for office Christmas parties. An organiser creates a **party** in under a minute (no sign-up), shares one invite link, and the team plans it together: the date and countdown, the area and budget, who's coming, and a shared venue shortlist everyone votes on. Each part of the plan is a tab of the party; the venue finder is one of them and is also available on its own.
+[christmasdo.app](https://christmasdo.app) is a planner for office Christmas parties. An organiser creates a **party** in under a minute (just an email sign-in link, no password), shares one invite link, and the team plans it together: the date and countdown, the area and budget, who's coming, and a shared venue shortlist everyone votes on. Each part of the plan is a tab of the party; the venue finder is one of them and is also available on its own.
 
 ## Parties
 
-- **Create**: from the landing page, enter a party name and your name, plus an optional date, area (with town/city suggestions) and budget per head. You become the organiser and the first member.
+- **Create**: from the landing page, enter a party name and your name, plus an optional date, area (with town/city suggestions) and budget per head. Signed out, the details are saved on this device while you confirm your email; opening the sign-in link brings you back and creates the party with one tap. You become the organiser and the first member.
 - **Invite**: the invite link is `https://christmasdo.app/p/<partyId>`. Anyone with it can view the party, join with a display name ("What should we call you?"), add venues and vote. Copy it or use your device's share sheet from the Overview tab.
 - **Overview**: the plan (date with a live countdown, start time, area, budget per head, notes), the invite link, who's in, and an "at a glance" card for each feature tab.
-- **Organiser controls**: only the organiser can edit details and remove people (members can always leave). Organiser rights come from a secret token returned when the party is created; the server stores only its SHA-256 hash. The browser keeps it locally, and the Overview offers a private **organiser link** (`/p/<partyId>#admin=<token>`) to open organiser controls on another device. Anyone holding that link can edit the party, so keep it private.
-- **Identity**: like voting, membership uses a random browser identifier in local storage, not an account. Clearing storage or switching browsers means joining again. It is a convenience for colleagues, not verified identity.
+- **Organiser controls**: only the organiser can edit details, remove people and delete the party (Overview → Danger zone, with typed confirmation); members can always leave. Organiser rights come from the organiser's **account**, so they work on any device the organiser signs in on. Parties created before accounts still use their private **organiser link** (`/p/<partyId>#admin=<token>`, only its SHA-256 is stored) until the organiser uses "Secure this party with your account" on the Overview, which ties the party to their account and makes the old link stop working.
+- **Identity**: guests don't need an account: membership uses a random browser identifier in local storage. Optionally a guest can add their email ("Use this party on your other devices"), after which every device they sign in on is the same member. Signed-in visitors who join are linked automatically. Emails are never shown to other people in the party.
 - **Venues tab**: the venue finder described below, pre-filled with the party's area and headcount. A search saved from the tab becomes the party's shared shortlist, so everyone in the party sees the same shortlist and votes. Starting a new search replaces it (you're asked to confirm), and others are offered the newer shortlist.
 - Parties hold up to 200 members. Party data is stored in D1 and does not currently expire.
 - Recently viewed parties are remembered in this browser's local storage and listed on the landing page.
+
+## Accounts and sign-in
+
+- **Passwordless**: `POST /api/auth/magic-link` emails a single-use link (`/auth/verify?token=…`) that expires after 15 minutes. The page strips the token from the address bar and signs in with a JavaScript `POST /api/auth/verify`, so email link scanners can't use it up. The answer is the same whether or not an account exists; accounts are created on first sign-in.
+- **Required for organisers, optional for guests**: creating a party needs a signed-in account; joining never does.
+- **Sessions**: an `__Host-cd_session` cookie (HttpOnly, Secure, SameSite=Lax) valid for 30 days, extended at most once a day while used. Links and sessions store only SHA-256 hashes of their tokens. `/account` shows your parties, lets you set a display name, sign out (here or everywhere) and delete the account (only once you organise no parties; memberships stay but are no longer linked).
+- **Limits and safety**: at most 5 links per email address and 20 per client IP per hour (stored as hashes); state-changing API requests from another website's `Origin` are refused.
+- **Email**: sent with [Cloudflare Email Service](https://developers.cloudflare.com/email-service/) through the Worker `send_email` binding `EMAIL`, from `hello@christmasdo.app` (`src/worker/lib/mailer.ts`; swapping provider changes only that file). Links in emails always point at `https://christmasdo.app` (or the local dev origin).
 
 ## Party tabs
 
@@ -66,6 +74,7 @@ npm run dev
 ```
 
 Open the local URL printed by Vite (normally [http://localhost:5173](http://localhost:5173)).
+Sign-in emails are not sent locally: Wrangler simulates the `EMAIL` binding and prints the message in the dev server output with the path of a `.txt`/`.html` copy under `.wrangler/tmp/email/`; open the `/auth/verify?token=…` link from there.
 The `.dev.vars` file is ignored by Git and keeps the key on the server side; do not put it in React code or commit it.
 The Cloudflare Vite plugin also copies local variables to `dist/christmasdo_app/.dev.vars` for preview. Keep that ignored build directory private and never publish or upload it as a generic artifact.
 The configured database ID uses a separate local database from the previous placeholder ID. Old local-only snapshots are not migrated automatically.
@@ -112,4 +121,6 @@ npx wrangler d1 migrations apply christmasdo-db --remote   # before pushing sche
 git push origin main                                       # Workers Builds deploys it
 ```
 
-Migrations must stay additive and backward compatible with the currently deployed code for that window. A manual `npm run build && npm run deploy` also works, but a Workers Builds deploy of an earlier push can land afterwards and replace it, so prefer pushing. The configured custom domain is `christmasdo.app`; update the route when deploying to another domain. Set the Geoapify secret once with `npx wrangler secret put GEOAPIFY_API_KEY`.
+Migrations must stay additive and backward compatible with the currently deployed code for that window (`0013_auth.sql` adds tables and nullable columns only).
+
+Sign-in email needs no secrets: it uses the `send_email` binding in `wrangler.json` (Workers Paid; `christmasdo.app` is onboarded to Cloudflare Email Service with SPF/DKIM/DMARC, and `hello@christmasdo.app` is the allowed sender). If sending fails for reasons other than the recipient, the API answers 503 with a friendly message and logs only the error code. A manual `npm run build && npm run deploy` also works, but a Workers Builds deploy of an earlier push can land afterwards and replace it, so prefer pushing. The configured custom domain is `christmasdo.app`; update the route when deploying to another domain. Set the Geoapify secret once with `npx wrangler secret put GEOAPIFY_API_KEY`.

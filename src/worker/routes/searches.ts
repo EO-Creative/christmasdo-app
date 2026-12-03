@@ -1,9 +1,10 @@
 /** Shared search snapshots, shortlist and category votes. Mounted at /api/searches. */
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import type { VenueType } from "../../shared/search-intent.ts";
 import type { AppEnv } from "../types.ts";
 import { venueTypes, type NormalizedVenue } from "../lib/geoapify.ts";
 import { isValidVenue, readSearch, snapshotHasVenue, validateSnapshot } from "../lib/search-snapshot.ts";
+import { getSessionUser } from "../lib/auth.ts";
 import { requireMember } from "../lib/party-auth.ts";
 import { isRecord, isValidShareId, isValidUuid } from "../lib/validation.ts";
 
@@ -13,10 +14,17 @@ export const searchRoutes = new Hono<AppEnv>();
  * Votes on a party's search count once per member, not once per browser: when the voter id (the
  * client's browser id) belongs to a member of the search's party — on any of their devices — the vote
  * is stored as `member:<memberId>`. Clients can't send that form (voter ids must be UUIDs), so nobody
- * can vote as someone else by member id. Standalone searches, and browsers outside the party, keep
- * per-browser voting unchanged.
+ * can vote as someone else by member id. A signed-in caller with a membership in the search's party
+ * (0013) votes as that member from any device. Standalone searches, and browsers outside the party,
+ * keep per-browser voting unchanged.
  */
-async function resolveVoterId(db: D1Database, searchId: string, voterId: string): Promise<string> {
+async function resolveVoterId(c: Context<AppEnv>, db: D1Database, searchId: string, voterId: string): Promise<string> {
+	const user = await getSessionUser(c);
+	if (user) {
+		const own = await db.prepare(`SELECT m.id FROM searches s JOIN party_members m ON m.party_id = s.party_id
+			WHERE s.id = ? AND m.user_id = ?`).bind(searchId, user.id).first<string>("id");
+		if (own) return `member:${own}`;
+	}
 	const browserId = voterId.toLowerCase();
 	const memberId = await db.prepare(`
 		SELECT m.id FROM searches s JOIN party_members m ON m.party_id = s.party_id
@@ -79,7 +87,7 @@ searchRoutes.get("/:id", async (c) => {
 	try {
 		const search = await readSearch(c.env.DB, id);
 		if (!search) return c.json({ error: "This shared search could not be found." }, 404);
-		const myVoterId = voterId === undefined ? undefined : await resolveVoterId(c.env.DB, id, voterId);
+		const myVoterId = voterId === undefined ? undefined : await resolveVoterId(c, c.env.DB, id, voterId);
 		const shortlistRows = await c.env.DB.prepare(`
 			SELECT s.venue_id, s.added_at, v.category, v.voter_id
 			FROM shortlist AS s
@@ -208,7 +216,7 @@ searchRoutes.post("/:id/votes", async (c) => {
 		const shortlistEntry = await c.env.DB.prepare("SELECT venue_id FROM shortlist WHERE search_id = ? AND venue_id = ?")
 			.bind(id, body.venueId).first();
 		if (!shortlistEntry) return c.json({ error: "Add the venue to the shortlist before voting." }, 409);
-		const voterId = await resolveVoterId(c.env.DB, id, body.voterId);
+		const voterId = await resolveVoterId(c, c.env.DB, id, body.voterId);
 		if (body.voted) {
 			await c.env.DB.prepare(`
 				INSERT INTO category_votes (search_id, category, venue_id, voter_id, created_at)

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import app from "./index.ts";
+import { callApi, makeLegacyParty } from "./test-support/auth.mjs";
 import { createTestD1 } from "./test-support/sqlite-d1.mjs";
 
 const organiserBrowser = "11111111-1111-4111-8111-111111111111";
@@ -8,20 +9,7 @@ const strangerBrowser = "99999999-9999-4999-8999-999999999999";
 const missingParty = "44444444-4444-4444-8444-444444444444";
 const browserFor = (index) => `2222222${index}-2222-4222-8222-222222222222`;
 
-async function call(DB, method, path, { body, browserId, adminToken, headers = {} } = {}) {
-	const response = await app.request(path, {
-		method,
-		headers: {
-			...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-			...(browserId ? { "X-Browser-Id": browserId } : {}),
-			...(adminToken ? { "X-Party-Admin": adminToken } : {}),
-			...headers,
-		},
-		...(body !== undefined ? { body: typeof body === "string" ? body : JSON.stringify(body) } : {}),
-	}, { DB });
-	const text = await response.text();
-	return { status: response.status, headers: response.headers, text, data: text ? JSON.parse(text) : undefined };
-}
+const call = callApi;
 
 /** Creates a party (organiser Olivia) plus guests, each with their own browser. */
 async function setup(DB, guestNames = ["Priya", "Sam", "Tom"]) {
@@ -109,7 +97,10 @@ test("members join and leave themselves; the organiser can add and remove anyone
 	assert.equal((await call(DB, "POST", `${ctx.base}/participants`, { adminToken: ctx.adminToken, body: { memberId: "nope" } })).status, 400);
 	assert.equal((await call(DB, "POST", `${ctx.base}/participants`, { adminToken: ctx.adminToken, body: { memberId: missingParty } })).status, 404);
 	assert.equal((await call(DB, "POST", `${ctx.base}/participants`, { adminToken: ctx.adminToken, body: { extra: 1 } })).status, 400);
-	assert.equal((await call(DB, "POST", `${ctx.base}/participants`, { adminToken: ctx.adminToken })).status, 403, "admin without membership must name someone");
+	// Signed in, the organiser is their own member on any device, so joining without naming anyone works.
+	// A legacy organiser token on a browser that hasn't joined must name someone.
+	const legacyToken = await makeLegacyParty(DB, ctx.party.id);
+	assert.equal((await call(DB, "POST", `${ctx.base}/participants`, { adminToken: legacyToken })).status, 403, "admin without membership must name someone");
 	assert.equal((await call(DB, "POST", `${ctx.base}/participants`, { browserId: strangerBrowser })).status, 403);
 
 	// Guests removing others: forbidden. Leaving yourself: fine.
@@ -118,10 +109,10 @@ test("members join and leave themselves; the organiser can add and remove anyone
 	assert.equal(left.status, 200);
 	assert.equal(left.data.state.me.participating, false);
 	assert.equal((await call(DB, "DELETE", `${ctx.base}/participants/${priya.id}`, { browserId: priya.browserId })).status, 404);
-	const removed = await call(DB, "DELETE", `${ctx.base}/participants/${ctx.byName.Sam.id}`, { adminToken: ctx.adminToken });
+	const removed = await call(DB, "DELETE", `${ctx.base}/participants/${ctx.byName.Sam.id}`, { adminToken: legacyToken });
 	assert.equal(removed.status, 200);
 	assert.deepEqual(removed.data.state.participants, []);
-	assert.equal((await call(DB, "DELETE", `${ctx.base}/participants/bad`, { adminToken: ctx.adminToken })).status, 400);
+	assert.equal((await call(DB, "DELETE", `${ctx.base}/participants/bad`, { adminToken: legacyToken })).status, 400);
 });
 
 test("members added by the organiser without a device cannot be entered", async () => {
@@ -429,7 +420,8 @@ test("reveal requires a draw and membership", async () => {
 	assert.match(early.data.error, /haven’t been drawn/);
 	await call(DB, "POST", `${ctx.base}/draw`, { adminToken: ctx.adminToken });
 	assert.equal((await call(DB, "POST", `${ctx.base}/reveal`, { browserId: strangerBrowser })).status, 403);
-	assert.equal((await call(DB, "POST", `${ctx.base}/reveal`, { adminToken: ctx.adminToken })).status, 403, "organiser token without membership");
+	const legacyToken = await makeLegacyParty(DB, ctx.party.id);
+	assert.equal((await call(DB, "POST", `${ctx.base}/reveal`, { adminToken: legacyToken })).status, 403, "organiser token without membership");
 });
 
 test("members in a draw can't be deleted (that would reveal their Santa), but deleting the party still works", async () => {

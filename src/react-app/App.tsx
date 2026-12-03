@@ -1,9 +1,14 @@
 /**
  * App shell: header, optional snowfall, routed page, footer.
  * Routes (see lib/router.ts): `/` landing · `/venues` and legacy `/?share=<id>` standalone venue
- * finder · `/p/:partyId[/:tab]` party pages · anything else → not found.
+ * finder · `/p/:partyId[/:tab]` party pages · `/sign-in`, `/auth/verify`, `/account` (accounts) ·
+ * anything else → not found. <AuthProvider> loads the signed-in account once for every page.
  */
 import { useState } from "react";
+import { AccountPage } from "./auth/AccountPage";
+import { AuthProvider } from "./auth/AuthProvider";
+import { SignInPage } from "./auth/SignInPage";
+import { VerifyPage } from "./auth/VerifyPage";
 import { Link } from "./components/Link";
 import { SiteFooter } from "./components/SiteFooter";
 import { SiteHeader } from "./components/SiteHeader";
@@ -26,7 +31,7 @@ function App() {
 	const snowOn = snowPreference === "on" || (snowPreference !== "off" && !reducedMotion);
 
 	return (
-		<>
+		<AuthProvider>
 			{snowOn && <Snowfall />}
 			<div className="app-shell">
 				<SiteHeader snowOn={snowOn} onToggleSnow={() => {
@@ -39,7 +44,7 @@ function App() {
 				</main>
 				<SiteFooter />
 			</div>
-		</>
+		</AuthProvider>
 	);
 }
 
@@ -51,6 +56,12 @@ function RouteView({ route }: { route: Route }) {
 			return <StandaloneVenues />;
 		case "party":
 			return <PartyPage key={route.partyId} partyId={route.partyId} tabId={route.tabId} />;
+		case "sign-in":
+			return <SignInPage />;
+		case "verify":
+			return <VerifyPage />;
+		case "account":
+			return <AccountPage />;
 		case "not-found":
 			return <NotFound />;
 	}

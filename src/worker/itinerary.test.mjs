@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import app from "./index.ts";
 import { publicOrigin } from "../shared/ics.ts";
+import { callApi } from "./test-support/auth.mjs";
 import { createTestD1 } from "./test-support/sqlite-d1.mjs";
 
 const organiserBrowser = "11111111-1111-4111-8111-111111111111";
@@ -10,20 +11,7 @@ const strangerBrowser = "33333333-3333-4333-8333-333333333333";
 const missingParty = "44444444-4444-4444-8444-444444444444";
 const missingItem = "66666666-6666-4666-8666-666666666666";
 
-async function call(DB, method, path, { body, browserId, adminToken } = {}) {
-	const response = await app.request(path, {
-		method,
-		headers: {
-			...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-			...(browserId ? { "X-Browser-Id": browserId } : {}),
-			...(adminToken ? { "X-Party-Admin": adminToken } : {}),
-		},
-		...(body !== undefined ? { body: typeof body === "string" ? body : JSON.stringify(body) } : {}),
-	}, { DB });
-	const text = await response.text();
-	const json = response.headers.get("Content-Type")?.includes("json");
-	return { status: response.status, headers: response.headers, text, data: json && text ? JSON.parse(text) : undefined };
-}
+const call = callApi;
 
 /** A party with an organiser (admin) and a joined guest. */
 async function setup(overrides = {}) {

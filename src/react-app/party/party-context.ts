@@ -14,8 +14,10 @@ export interface PartyContextValue {
 	members: PartyMember[];
 	/** This browser's membership, or null if it has not joined. Tab components only render once joined. */
 	me: PartyMember | null;
-	/** True when this browser holds the organiser (admin) token. */
+	/** True when the caller organises the party: the signed-in organiser account, or (legacy parties) the organiser token. */
 	isAdmin: boolean;
+	/** True once an organiser account runs the party (organiser links no longer apply). */
+	organiserSecured: boolean;
 	/** This browser's id (sent as X-Browser-Id; also the shortlist voter id). */
 	browserId: string;
 	/**
@@ -25,7 +27,7 @@ export interface PartyContextValue {
 	 *   await api(`/api/parties/${partyId}/wishlist`, { method: "POST", json: { title } });
 	 */
 	api: <T = unknown>(path: string, init?: PartyApiInit) => Promise<T>;
-	/** Reloads party, members, me and isAdmin. */
+	/** Reloads party, members, me, isAdmin and organiserSecured. */
 	refresh: () => Promise<void>;
 	/** URL of a tab within this party (`"overview"` → `/p/:id`). */
 	tabHref: (tabId: string) => string;

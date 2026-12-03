@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import app from "./index.ts";
+import { callApi, makeLegacyParty } from "./test-support/auth.mjs";
 import { createTestD1 } from "./test-support/sqlite-d1.mjs";
 
 const organiserBrowser = "11111111-1111-4111-8111-111111111111";
@@ -10,19 +11,7 @@ const thirdBrowser = "55555555-5555-4555-8555-555555555555";
 const missingParty = "44444444-4444-4444-8444-444444444444";
 const missingOption = "66666666-6666-4666-8666-666666666666";
 
-async function call(DB, method, path, { body, browserId, adminToken } = {}) {
-	const response = await app.request(path, {
-		method,
-		headers: {
-			...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-			...(browserId ? { "X-Browser-Id": browserId } : {}),
-			...(adminToken ? { "X-Party-Admin": adminToken } : {}),
-		},
-		...(body !== undefined ? { body: typeof body === "string" ? body : JSON.stringify(body) } : {}),
-	}, { DB });
-	const text = await response.text();
-	return { status: response.status, headers: response.headers, text, data: text ? JSON.parse(text) : undefined };
-}
+const call = callApi;
 
 /** A party with the organiser (Olivia) and a guest (Sam). */
 async function setup(DB = createTestD1(), overrides = {}) {
@@ -60,7 +49,13 @@ test("reading needs membership or the organiser token", async () => {
 	const { DB, party, base, adminToken } = await setup();
 	assert.equal((await call(DB, "GET", base, { browserId: strangerBrowser })).status, 403);
 	assert.equal((await call(DB, "GET", base)).status, 403);
-	const organiserElsewhere = await call(DB, "GET", base, { browserId: strangerBrowser, adminToken });
+	// Signed in, the organiser is recognised as their own member on any device.
+	const signedInElsewhere = await call(DB, "GET", base, { browserId: strangerBrowser, adminToken });
+	assert.equal(signedInElsewhere.status, 200);
+	assert.notEqual(signedInElsewhere.data.myMemberId, null);
+	// A legacy organiser token on a device that hasn't joined: organiser, but not a member.
+	const legacyToken = await makeLegacyParty(DB, party.id);
+	const organiserElsewhere = await call(DB, "GET", base, { browserId: strangerBrowser, adminToken: legacyToken });
 	assert.equal(organiserElsewhere.status, 200);
 	assert.equal(organiserElsewhere.data.myMemberId, null);
 	assert.deepEqual(organiserElsewhere.data.myAnswers, {});

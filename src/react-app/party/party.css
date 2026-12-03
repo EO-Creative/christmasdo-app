@@ -321,3 +321,17 @@
 		grid-template-columns: minmax(0, 1fr);
 	}
 }
+
+/* Account cards on the overview (party/AccountCards.tsx) */
+
+.account-card h2 {
+	font-size: var(--text-lg);
+}
+
+.account-card-secure {
+	border-top: 4px solid var(--color-gold);
+}
+
+.overview > .danger-zone {
+	margin-top: var(--space-7);
+}
