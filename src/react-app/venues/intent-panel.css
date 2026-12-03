@@ -1,0 +1,151 @@
+/* Interpretation panel (IntentPanel.tsx). Sits inside .search-interpretation. */
+
+.vf-intent {
+	display: grid;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+.vf-intent p {
+	margin: 0;
+}
+
+.vf-intent-references,
+.vf-intent-chips,
+.vf-intent-limitations {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.vf-intent-references {
+	display: grid;
+	gap: var(--space-1);
+}
+
+.vf-intent-reference {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: var(--space-2);
+	padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
+	border: 1px solid var(--color-border);
+	border-radius: var(--radius-sm);
+	background: var(--color-surface);
+	color: var(--color-text);
+	overflow-wrap: anywhere;
+}
+
+.vf-intent-reference p {
+	align-self: center;
+}
+
+.vf-intent-origin {
+	color: var(--color-text-muted);
+}
+
+.vf-intent-groups {
+	display: grid;
+	gap: var(--space-2);
+	margin: 0;
+}
+
+.vf-intent-group {
+	display: grid;
+	gap: var(--space-1);
+	min-width: 0;
+}
+
+.vf-intent-groups dt,
+.vf-intent .vf-intent-group-label {
+	color: var(--color-text);
+	font-size: var(--text-xs);
+	font-weight: 700;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+}
+
+.vf-intent-groups dd {
+	margin: 0;
+}
+
+.vf-intent-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-1);
+}
+
+.vf-intent-chip {
+	display: inline-flex;
+	align-items: center;
+	max-width: 100%;
+	min-height: 36px;
+	padding-left: var(--space-3);
+	border-radius: var(--radius-pill);
+	background: var(--color-primary-soft);
+	color: var(--color-on-primary-soft);
+	font-size: var(--text-sm);
+	font-weight: 600;
+}
+
+.vf-intent-chip > span {
+	overflow-wrap: anywhere;
+}
+
+.vf-intent-chip:not(:has(button)) {
+	padding-right: var(--space-3);
+}
+
+.vf-intent-chip-keyword {
+	background: var(--color-gold-soft);
+	color: var(--color-on-gold-soft);
+}
+
+.vf-intent-chip-remove {
+	display: inline-grid;
+	flex: none;
+	place-items: center;
+	width: 36px;
+	height: 36px;
+	padding: 0;
+	border: 0;
+	border-radius: var(--radius-pill);
+	background: transparent;
+	color: inherit;
+	font-size: 1.15rem;
+	line-height: 1;
+	cursor: pointer;
+}
+
+.vf-intent-chip-remove:hover {
+	background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.vf-intent-add {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-1) var(--space-2);
+}
+
+.vf-intent-add label {
+	color: var(--color-text);
+	font-weight: 600;
+}
+
+.vf-intent-add select {
+	min-width: 0;
+	max-width: 100%;
+	min-height: 36px;
+	padding: 0 var(--space-2);
+	border: 1px solid var(--color-border-strong);
+	border-radius: var(--radius-sm);
+	background: var(--color-surface-raised);
+	color: var(--color-text);
+	font: inherit;
+}
+
+.vf-intent-limitations {
+	padding-left: var(--space-5);
+	list-style: disc;
+}

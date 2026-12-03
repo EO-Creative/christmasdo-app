@@ -5,6 +5,7 @@ import { LocationCombobox } from "../components/LocationCombobox";
 import { Link } from "../components/Link";
 import type { GeocodingResult, LocationSearchResponse } from "../lib/location";
 import { getBrowserId } from "../lib/storage";
+import { IntentPanel } from "./IntentPanel";
 import { AnchorBanner, AnchorPill, BackToTownButton, NearbyButton, PlanAnchorPicker } from "./NearbySearch";
 import { anchorContext, formatDistance, shouldSearchMapArea, typesAround, type AnchorOption } from "./nearby-utils";
 import { ResultsMap } from "./ResultsMap";
@@ -83,7 +84,8 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 	const [radiusKm, setRadiusKm] = useState(5);
 	const [results, setResults] = useState<Record<VenueType, Venue[]>>({ activities: [], food: [], drinks: [] });
 	const [sharedResults, setSharedResults] = useState<Record<VenueType, Venue[]>>({ activities: [], food: [], drinks: [] });
-	const [interpreted, setInterpreted] = useState<{ prompt: string; intent: SearchIntent; source: "ai" | "rules" | "saved" }>();
+	// locationKey: where example venues were looked up; edited: the person changed the chips (do not re-interpret).
+	const [interpreted, setInterpreted] = useState<{ prompt: string; intent: SearchIntent; source: "ai" | "rules" | "saved"; locationKey?: string; edited?: boolean }>();
 	const [searchedIntent, setSearchedIntent] = useState<SearchIntent>(() => parseSearchIntent(""));
 	const [interpreting, setInterpreting] = useState(false);
 	const [typesEdited, setTypesEdited] = useState(false);
@@ -120,6 +122,20 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 		if (defaultGroupSize !== undefined && !groupSizeEdited && !hasSearched && !shareId) setGroupSize(String(defaultGroupSize));
 	}
 	const promptIntent = interpreted?.prompt === prompt.trim() ? interpreted.intent : parseSearchIntent(prompt);
+	const interpretationStatus = interpreted?.prompt !== prompt.trim()
+		? "Preliminary phrase suggestions. Interpret the description or search to use AI."
+		: interpreted.edited ? "Your edited filters; they are used as shown."
+			: interpreted.source === "ai" ? "AI interpretation; review the suggested filters."
+				: interpreted.source === "saved" ? "Showing the filters saved with this shared search."
+					: "AI unavailable or not used; using phrase matching. Review the filters.";
+	const editIntent = (intent: SearchIntent) => {
+		const text = prompt.trim();
+		const previous = interpreted?.prompt === text ? interpreted : undefined;
+		setInterpreted({ prompt: text, intent, source: previous?.source ?? "rules", locationKey: previous?.locationKey, edited: true });
+		// A newly added category's venue type is searched too.
+		const added = intent.types.filter((type) => !promptIntent.types.includes(type));
+		if (added.length) setTypes((current) => ({ ...current, ...Object.fromEntries(added.map((type) => [type, true])) }));
+	};
 
 	const applySharedSearch = useCallback((shared: SharedSearchResponse) => {
 		const snapshot = shared.snapshot;
@@ -239,18 +255,21 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 		});
 	};
 
-	const interpretDescription = async (text: string) => {
+	const interpretDescription = async (text: string, place?: { lat: number; lon: number }) => {
 		if (!text) return { intent: parseSearchIntent(""), source: "rules" as const };
-		if (interpreted?.prompt === text) return interpreted;
+		const locationKey = place ? `${place.lat},${place.lon}` : undefined;
+		// Example venues ("like Flight Club") are looked up near the location, so a new location re-interprets them.
+		if (interpreted?.prompt === text && (interpreted.edited || !interpreted.intent.referenceVenues?.length ||
+			!locationKey || interpreted.locationKey === locationKey)) return interpreted;
 		setInterpreting(true);
 		try {
 			const data = await requestJson<{ intent: SearchIntent; source: "ai" | "rules" }>("/api/interpret", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ prompt: text }),
+				body: JSON.stringify(place ? { prompt: text, location: { lat: place.lat, lon: place.lon } } : { prompt: text }),
 			}).catch(() => ({ intent: parseSearchIntent(text), source: "rules" as const }));
 			if (promptRef.current.trim() !== text) throw new Error("Your description changed; please search again.");
-			setInterpreted({ prompt: text, ...data });
+			setInterpreted({ prompt: text, ...data, locationKey });
 			return data;
 		} finally {
 			setInterpreting(false);
@@ -260,7 +279,7 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 	const interpretForReview = async () => {
 		setError("");
 		try {
-			const data = await interpretDescription(prompt.trim());
+			const data = await interpretDescription(prompt.trim(), selectedLocation);
 			setTypes(Object.fromEntries(venueTypes.map((type) => [type, data.intent.types.includes(type)])) as typeof types);
 			setTypesEdited(false);
 		} catch (caughtError) {
@@ -306,11 +325,6 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 		setSearchedGroupSize(requestedGroupSize);
 		setLoading(true);
 		try {
-			const interpretation = await interpretDescription(submittedPrompt);
-			const selectedTypes = request.types ?? (typesEdited || !submittedPrompt
-				? venueTypes.filter((type) => types[type]) : interpretation.intent.types);
-			if (selectedTypes.length === 0) throw new Error("Choose at least one venue type to search.");
-			setTypes(Object.fromEntries(venueTypes.map((type) => [type, selectedTypes.includes(type)])) as typeof types);
 			let place = selectedLocation;
 			// Near a venue the anchor is the centre; without a town it also stands in as the location.
 			if (!place && searchAnchor) place = { id: searchAnchor.name, label: searchAnchor.name, lat: searchAnchor.lat, lon: searchAnchor.lon };
@@ -327,8 +341,13 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 			if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
 				throw new Error("The location search returned invalid coordinates. Please try another place.");
 			}
-
 			const centre = searchAnchor ?? { lat, lon };
+			// Example venues ("like Flight Club") are looked up around the search centre.
+			const interpretation = await interpretDescription(submittedPrompt, { lat: centre.lat, lon: centre.lon });
+			const selectedTypes = request.types ?? (typesEdited || !submittedPrompt
+				? venueTypes.filter((type) => types[type]) : interpretation.intent.types);
+			if (selectedTypes.length === 0) throw new Error("Choose at least one venue type to search.");
+			setTypes(Object.fromEntries(venueTypes.map((type) => [type, selectedTypes.includes(type)])) as typeof types);
 			const params = new URLSearchParams({
 				lat: String(centre.lat),
 				lon: String(centre.lon),
@@ -769,24 +788,9 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 								Tell us what you’d enjoy; choose the search location and group size below. Up to 500 characters. Your description is sent to Cloudflare Workers AI for filter suggestions.
 							</p>
 							<button type="button" className="refresh-button" disabled={!prompt.trim() || interpreting || loading} onClick={interpretForReview}>{interpreting ? "Interpreting…" : "Interpret description"}</button>
-							<div className="search-interpretation" id="prompt-interpretation" aria-live="polite">
+							<div className="search-interpretation" id="prompt-interpretation">
 								{prompt.trim() ? (
-									<>
-										<p>{interpreted?.prompt === prompt.trim() ? (interpreted.source === "ai" ? "AI interpretation; review the suggested filters." : interpreted.source === "saved" ? "Showing the filters saved with this shared search." : "AI unavailable or not used; using limited phrase matching. Review the filters.") : "Preliminary phrase suggestions. Interpret the description or search to use AI."}</p>
-										<p>
-											<strong>Suggested categories:</strong>{" "}
-											{promptIntent.types.length
-												? promptIntent.types.map((type) => venueTypeLabels[type]).join(", ")
-												: "none recognized yet; choose categories below for a broad search"}
-											. You can edit these choices.
-										</p>
-										{promptIntent.details.length > 0 && <p>Interpreted as (if their category is selected): {promptIntent.details.join(", ")}.</p>}
-										{promptIntent.limitations.length > 0 && (
-											<ul>
-												{promptIntent.limitations.map((limitation) => <li key={limitation}>{limitation}</li>)}
-											</ul>
-										)}
-									</>
+									<IntentPanel intent={promptIntent} status={interpretationStatus} onChange={editIntent} />
 								) : <p>Describe your plans or choose categories below. You can review suggestions before searching.</p>}
 							</div>
 						</div>
@@ -907,6 +911,7 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 								Showing separate lists for {selectedLabels.join(", ")}. Up to 20 results per category are returned within the chosen radius, not every venue in the city. Geoapify does not provide dependable ratings. Known capacities below {searchedGroupSize} are omitted; confirm prices and group bookings directly.
 							</p>
 							{searchedPrompt && <p className="results-request">Your request: {searchedPrompt}</p>}
+							{searchedIntent.referenceVenues?.length ? <p className="results-request">Best matches for {searchedIntent.referenceVenues.map(({ name }) => name).join(", ")} are listed first; those venues themselves are left out.</p> : null}
 							{searchedIntent.limitations.length > 0 && (
 								<ul className="results-limitations" aria-label="Preferences not verified by place data">
 									{searchedIntent.limitations.map((limitation) => <li key={limitation}>{limitation}</li>)}
