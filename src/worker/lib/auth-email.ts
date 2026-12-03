@@ -14,10 +14,16 @@ function plain(text: string): string {
 	return text.replace(/[\u0000-\u001f\u007f]/g, " ").trim();
 }
 
-export function signInEmail({ to, link, partyName }: { to: string; link: string; partyName?: string | null }): MailMessage {
+/**
+ * `membership` is set only for a link requested from a validated membership (the requester's own place
+ * in that party), so other requests can't put chosen text into the email.
+ */
+export function signInEmail({ to, link, membership }: {
+	to: string; link: string; membership?: { partyName: string; memberName: string } | null;
+}): MailMessage {
 	const minutes = Math.round(MAGIC_LINK_TTL_MS / 60_000);
-	const lead = partyName
-		? `Tap the button to sign in to Christmas Do and use “${plain(partyName)}” on any of your devices.`
+	const lead = membership
+		? `Tap the button to sign in to Christmas Do and use “${plain(membership.partyName)}” as ${plain(membership.memberName)} on any of your devices.`
 		: "Tap the button to sign in to Christmas Do.";
 	const text = [
 		"Hello from Christmas Do!",

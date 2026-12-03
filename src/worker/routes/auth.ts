@@ -2,44 +2,55 @@
  * Passwordless sign-in. Mounted at /api/auth.
  *
  *   POST   /magic-link            { email, returnTo?, partyId?, memberId? } → 202 { ok, message } (always the
- *                                 same answer: never reveals whether an account exists)
- *   POST   /verify                { token } → { user, returnTo } and the session cookie
+ *                                 same answer: never reveals whether an account exists). Sets the
+ *                                 __Host-cd_login nonce cookie that ties the link to this browser.
+ *   POST   /verify/preview        { token } → { email (masked), membership | null } — read-only, never consumes
+ *   POST   /verify                { token, linkMembership? } → { user, returnTo, linked } and the session cookie
  *   GET    /me                    { user | null, parties: [...] } (organised and joined)
  *   PATCH  /me                    { displayName }
  *   DELETE /me                    delete the account (refused while it organises a party)
- *   POST   /sign-out              end this session
+ *   POST   /sign-out              end this session (this device forgets account-linked memberships)
  *   POST   /sign-out-everywhere   end every session of this account
  *
- * An invitee attaches an email to their membership by requesting a link with `partyId` + `memberId`
- * (their own membership, resolved from this browser); verifying it links the membership to the
- * account, so any signed-in device is that member. See lib/auth.ts for tokens, cookies and sessions.
+ * Verifying is two-step: the /auth/verify page previews the link and only a click signs in, so mail
+ * scanners that run JavaScript can't use links up, and a forwarded link shows whose account it is.
+ *
+ * Membership linking (an invitee adding an email to their place in a party) happens only when the
+ * person asks for it on the confirmation page AND the link is opened in the browser that requested it
+ * (login nonce) or that already is that member, AND the requesting browser still owns the row, AND
+ * the row has no other account. Anything else is a plain sign-in. See lib/auth.ts for tokens and cookies.
  */
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import type { AppEnv } from "../types.ts";
 import { publicOrigin } from "../../shared/origin.ts";
 import {
-	MAGIC_LINK_TTL_MS, clearSessionCookie, generateToken, getSessionUser, isValidToken, normaliseEmail, requireUser,
-	safeReturnTo, startSession, toUserDto,
+	MAGIC_LINK_TTL_MS, SESSION_TTL_MS, clearSessionCookie, generateToken, getSessionUser, isValidToken, issueLoginNonce,
+	loginNonceHash, maskEmail, normaliseEmail, rateLimitMailbox, rateLimitNetwork, requireUser, safeReturnTo,
+	setSessionCookie, toUserDto,
 } from "../lib/auth.ts";
 import { signInEmail } from "../lib/auth-email.ts";
 import { apiError, noStore, readJsonObject, rejectUnknownKeys, requireDb } from "../lib/http.ts";
 import { MailUnavailableError, sendMail } from "../lib/mailer.ts";
-import { MAX_DEVICES_PER_MEMBER, MAX_PARTY_MEMBERS } from "../lib/parties.ts";
+import { MAX_PARTY_MEMBERS } from "../lib/parties.ts";
 import { findMemberByBrowser, getBrowserId, getMember, hashToken, requireParty } from "../lib/party-auth.ts";
 import { isValidUuid, optionalText } from "../lib/validation.ts";
 
 export const authRoutes = new Hono<AppEnv>();
 
 export const RATE_WINDOW_MS = 60 * 60 * 1000;
+export const DAY_MS = 24 * 60 * 60 * 1000;
 export const MAX_LINKS_PER_EMAIL = 5;
+export const MAX_LINKS_PER_EMAIL_PER_DAY = 10;
 export const MAX_LINKS_PER_IP = 20;
+/** Every sign-in email the app sends in an hour; protects the sending reputation and quota. */
+export const MAX_LINKS_GLOBAL_PER_HOUR = 300;
 
 export const MAGIC_LINK_SENT_MESSAGE = "Check your inbox: if that address can receive email, a sign-in link is on its way.";
 const invalidLinkMessage = "This sign-in link has expired or has already been used. Request a new one and use the latest email.";
 
 /**
- * Counts one request against `key` in the current hour and returns the new count. Atomic (upsert),
- * so concurrent requests can't both slip under the limit.
+ * Counts one request against `key` in the window and returns the new count. Atomic (upsert), so
+ * concurrent requests can't both slip under the limit.
  */
 async function bumpRateLimit(db: D1Database, key: string, windowStart: number): Promise<number> {
 	const count = await db.prepare(`
@@ -51,6 +62,7 @@ async function bumpRateLimit(db: D1Database, key: string, windowStart: number): 
 }
 
 const tooMany = () => apiError(429, "That’s a lot of sign-in links. Please wait a while (up to an hour) before asking for another.");
+const busy = () => apiError(503, "Lots of people are signing in right now. Please try again in a few minutes.");
 
 authRoutes.post("/magic-link", async (c) => {
 	const db = requireDb(c);
@@ -68,6 +80,8 @@ authRoutes.post("/magic-link", async (c) => {
 	let partyId: string | null = null;
 	let partyName: string | null = null;
 	let memberId: string | null = null;
+	let memberName: string | null = null;
+	let requesterBrowserId: string | null = null;
 	if (body.partyId !== undefined && body.partyId !== null) {
 		if (!isValidUuid(body.partyId)) throw apiError(400, "This party link is invalid.");
 		const party = await requireParty(c, body.partyId.toLowerCase());
@@ -77,36 +91,48 @@ authRoutes.post("/magic-link", async (c) => {
 	if (body.memberId !== undefined && body.memberId !== null) {
 		if (!partyId) throw apiError(400, "Say which party the membership belongs to.");
 		if (!isValidUuid(body.memberId)) throw apiError(400, "The member id is invalid.");
-		// Only the caller's own membership (resolved from this browser / session) can be attached.
+		// Only the caller's own membership, held by this browser (not merely by a session).
+		const browserId = getBrowserId(c);
 		const caller = await getMember(c, partyId);
-		if (!caller || caller.id !== body.memberId.toLowerCase()) {
+		const byBrowser = browserId ? await findMemberByBrowser(db, partyId, browserId) : undefined;
+		if (!caller || caller.id !== body.memberId.toLowerCase() || byBrowser?.id !== caller.id) {
 			throw apiError(403, "You can only add an email to your own place in this party.");
 		}
 		memberId = caller.id;
+		memberName = caller.name;
+		requesterBrowserId = browserId ?? null;
 	}
 
 	const now = Date.now();
-	const windowStart = Math.floor(now / RATE_WINDOW_MS) * RATE_WINDOW_MS;
+	const hour = Math.floor(now / RATE_WINDOW_MS) * RATE_WINDOW_MS;
+	const day = Math.floor(now / DAY_MS) * DAY_MS;
 	// Only hashes are stored, never the raw IP or email. CF-Connecting-IP is always set in production;
-	// without it (local tools) only the per-email limit applies.
+	// without it (local tools) the per-email and global limits still apply. IPv6 counts per /64 and
+	// addresses per real mailbox (no +tags, Gmail dots), so neither can be varied to dodge the limits.
 	const ip = c.req.header("CF-Connecting-IP");
-	if (ip && (await bumpRateLimit(db, `ip:${await hashToken(ip)}`, windowStart)) > MAX_LINKS_PER_IP) throw tooMany();
-	if ((await bumpRateLimit(db, `email:${await hashToken(email)}`, windowStart)) > MAX_LINKS_PER_EMAIL) throw tooMany();
+	if (ip && (await bumpRateLimit(db, `ip:${await hashToken(rateLimitNetwork(ip))}`, hour)) > MAX_LINKS_PER_IP) throw tooMany();
+	const mailbox = await hashToken(rateLimitMailbox(email));
+	if ((await bumpRateLimit(db, `email:${mailbox}`, hour)) > MAX_LINKS_PER_EMAIL) throw tooMany();
+	if ((await bumpRateLimit(db, `email-day:${mailbox}`, day)) > MAX_LINKS_PER_EMAIL_PER_DAY) throw tooMany();
+	if ((await bumpRateLimit(db, "global", hour)) > MAX_LINKS_GLOBAL_PER_HOUR) throw busy();
 
 	const token = generateToken();
+	const nonce = issueLoginNonce(c);
 	await db.batch([
-		db.prepare(`INSERT INTO magic_links (token_hash, email, purpose, party_id, member_id, return_to, created_at, expires_at)
-			VALUES (?, ?, 'sign_in', ?, ?, ?, ?, ?)`)
-			.bind(await hashToken(token), email, partyId, memberId, returnTo, now, now + MAGIC_LINK_TTL_MS),
+		db.prepare(`INSERT INTO magic_links (token_hash, email, purpose, party_id, member_id, requester_browser_id, login_nonce_hash,
+			return_to, created_at, expires_at) VALUES (?, ?, 'sign_in', ?, ?, ?, ?, ?, ?, ?)`)
+			.bind(await hashToken(token), email, partyId, memberId, requesterBrowserId, await hashToken(nonce), returnTo, now, now + MAGIC_LINK_TTL_MS),
 		// Opportunistic clean-up of old rate-limit windows and spent or expired links.
-		db.prepare("DELETE FROM auth_rate_limits WHERE window_start < ?").bind(windowStart - RATE_WINDOW_MS),
-		db.prepare("DELETE FROM magic_links WHERE expires_at < ?").bind(now - 24 * 60 * 60 * 1000),
+		db.prepare("DELETE FROM auth_rate_limits WHERE window_start < ?").bind(now - 2 * DAY_MS),
+		db.prepare("DELETE FROM magic_links WHERE expires_at < ?").bind(now - DAY_MS),
 	]);
 
-	const link = `${publicOrigin(c.req.url, { pinned: true })}/auth/verify?token=${token}`;
+	// The token travels in the fragment, which browsers never send to servers or in Referer headers.
+	const link = `${publicOrigin(c.req.url, { pinned: true })}/auth/verify#token=${token}`;
 	try {
-		// "rejected" (suppressed / refused recipient) is answered exactly like "sent".
-		await sendMail(c.env, signInEmail({ to: email, link, partyName }));
+		// "rejected" (suppressed / refused recipient) is answered exactly like "sent". The party and
+		// member names only appear for a validated membership link (no attacker-chosen text otherwise).
+		await sendMail(c.env, signInEmail({ to: email, link, membership: memberId && partyName && memberName ? { partyName, memberName } : null }));
 	} catch (error) {
 		if (error instanceof MailUnavailableError) {
 			throw apiError(503, "We couldn’t send sign-in emails just now. Please try again in a few minutes.");
@@ -117,69 +143,135 @@ authRoutes.post("/magic-link", async (c) => {
 	return c.json({ ok: true, message: MAGIC_LINK_SENT_MESSAGE }, 202);
 });
 
-interface ConsumedLink {
+interface PendingLink {
 	email: string;
 	party_id: string | null;
 	member_id: string | null;
+	requester_browser_id: string | null;
+	login_nonce_hash: string | null;
 	return_to: string | null;
 }
 
-/**
- * Links an invitee's membership (from the magic link) to the account. If the account already has a
- * membership in that party (merging is out of scope) the existing one is kept. Either way the verifying
- * browser, when it has no membership in the party yet, becomes a device of the account's member.
- */
-async function linkMembership(db: D1Database, link: ConsumedLink, userId: string, browserId: string | undefined): Promise<void> {
-	if (!link.party_id || !link.member_id) return;
-	await db.prepare(`
-		UPDATE party_members SET user_id = ?, claimable = 0
-		WHERE id = ? AND party_id = ? AND (user_id IS NULL OR user_id = ?)
-			AND NOT EXISTS (SELECT 1 FROM party_members o WHERE o.party_id = ? AND o.user_id = ? AND o.id <> ?)
-	`).bind(userId, link.member_id, link.party_id, userId, link.party_id, userId, link.member_id).run();
-
-	if (!browserId) return;
-	const own = await db.prepare("SELECT id FROM party_members WHERE party_id = ? AND user_id = ?")
-		.bind(link.party_id, userId).first<{ id: string }>();
-	if (!own || (await findMemberByBrowser(db, link.party_id, browserId))) return;
-	await db.prepare(`
-		INSERT OR IGNORE INTO member_devices (member_id, party_id, browser_id, created_at)
-		SELECT ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM member_devices WHERE member_id = ?) < ?
-	`).bind(own.id, link.party_id, browserId, Date.now(), own.id, MAX_DEVICES_PER_MEMBER).run();
+async function readToken(c: Context<AppEnv>, allowed: readonly string[]): Promise<{ token: string; body: Record<string, unknown> }> {
+	const body = await readJsonObject(c, { maxBytes: 1024, invalidMessage: "Send the sign-in token as JSON." });
+	rejectUnknownKeys(body, allowed);
+	if (!isValidToken(body.token)) throw apiError(400, invalidLinkMessage);
+	return { token: body.token, body };
 }
+
+/**
+ * Whether verifying this link from this request may link its membership: the link names a member,
+ * it is opened in the requesting browser (login nonce) or in a browser that already is that member,
+ * the requesting browser still owns the row, the row has no other account, and the verifying browser
+ * holds no different membership in that party. Returns the party and member names when it may.
+ */
+async function membershipToLink(
+	c: Context<AppEnv>, db: D1Database, link: PendingLink,
+): Promise<{ partyName: string; memberName: string } | undefined> {
+	if (!link.party_id || !link.member_id || !link.requester_browser_id) return undefined;
+	const row = await db.prepare(`
+		SELECT m.name AS member_name, p.name AS party_name, m.user_id,
+			(m.browser_id = ? OR EXISTS (SELECT 1 FROM member_devices d WHERE d.member_id = m.id AND d.browser_id = ?)) AS requester_owns
+		FROM party_members m JOIN parties p ON p.id = m.party_id
+		WHERE m.id = ? AND m.party_id = ?
+	`).bind(link.requester_browser_id, link.requester_browser_id, link.member_id, link.party_id)
+		.first<{ member_name: string; party_name: string; user_id: string | null; requester_owns: number }>();
+	if (!row || row.requester_owns !== 1) return undefined;
+	const existingUser = await db.prepare("SELECT id FROM users WHERE email = ?").bind(link.email).first<string>("id");
+	if (row.user_id && row.user_id !== existingUser) return undefined;
+	if (existingUser) {
+		// One membership per account per party; merging two memberships is out of scope.
+		const other = await db.prepare("SELECT 1 FROM party_members WHERE party_id = ? AND user_id = ? AND id <> ?")
+			.bind(link.party_id, existingUser, link.member_id).first();
+		if (other) return undefined;
+	}
+
+	const browserId = getBrowserId(c);
+	const browserMember = browserId ? await findMemberByBrowser(db, link.party_id, browserId) : undefined;
+	if (browserMember && browserMember.id !== link.member_id) return undefined;
+	const nonceHash = await loginNonceHash(c);
+	const sameBrowser = nonceHash !== undefined && nonceHash === link.login_nonce_hash;
+	if (!sameBrowser && browserMember?.id !== link.member_id) return undefined;
+	return { partyName: row.party_name, memberName: row.member_name };
+}
+
+async function loadPendingLink(db: D1Database, token: string): Promise<PendingLink | undefined> {
+	const link = await db.prepare(`
+		SELECT email, party_id, member_id, requester_browser_id, login_nonce_hash, return_to FROM magic_links
+		WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?
+	`).bind(await hashToken(token), Date.now()).first<PendingLink>();
+	return link ?? undefined;
+}
+
+/** Read-only: what confirming this link would do. Never consumes it (scanners may call this freely). */
+authRoutes.post("/verify/preview", async (c) => {
+	const db = requireDb(c);
+	const { token } = await readToken(c, ["token"]);
+	const link = await loadPendingLink(db, token);
+	if (!link) throw apiError(400, invalidLinkMessage);
+	const membership = await membershipToLink(c, db, link);
+	noStore(c);
+	return c.json({ email: maskEmail(link.email), membership: membership ?? null });
+});
 
 authRoutes.post("/verify", async (c) => {
 	const db = requireDb(c);
-	const body = await readJsonObject(c, { maxBytes: 1024, invalidMessage: "Send the sign-in token as JSON." });
-	rejectUnknownKeys(body, ["token"]);
-	if (!isValidToken(body.token)) throw apiError(400, invalidLinkMessage);
-	const browserId = getBrowserId(c);
-	const now = Date.now();
-
-	// Single use, atomically: only one request can flip used_at.
-	const link = await db.prepare(`
-		UPDATE magic_links SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?
-		RETURNING email, party_id, member_id, return_to
-	`).bind(now, await hashToken(body.token), now).first<ConsumedLink>();
+	const { token, body } = await readToken(c, ["token", "linkMembership"]);
+	if (body.linkMembership !== undefined && typeof body.linkMembership !== "boolean") throw apiError(400, "linkMembership must be true or false.");
+	const link = await loadPendingLink(db, token);
 	if (!link) throw apiError(400, invalidLinkMessage);
+	const shouldLink = body.linkMembership === true && (await membershipToLink(c, db, link)) !== undefined;
 
-	// "An invite can create a user record": the account is created on first sign-in.
-	const user = await db.prepare(`
-		INSERT INTO users (id, email, display_name, created_at, last_login_at) VALUES (?, ?, NULL, ?, ?)
-		ON CONFLICT (email) DO UPDATE SET last_login_at = excluded.last_login_at
-		RETURNING id, email, display_name
-	`).bind(crypto.randomUUID(), link.email, now, now).first<{ id: string; email: string; display_name: string | null }>();
-	if (!user) throw apiError(503, "Could not sign you in. Please try again.");
-
-	await linkMembership(db, link, user.id, browserId);
-
-	// Replace any session this browser already had, then start a fresh one.
+	const tokenHash = await hashToken(token);
+	const sessionToken = generateToken();
+	const sessionHash = await hashToken(sessionToken);
+	const now = Date.now();
+	const userAgent = (c.req.header("User-Agent") ?? "").slice(0, 200) || null;
 	const previous = await getSessionUser(c);
-	if (previous) await db.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(previous.session_hash).run();
-	await startSession(c, db, user);
-	await db.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(now).run();
+	// One transaction: consume the link (single use), create or update the account, start the session
+	// and, when allowed, link the membership. Every later statement is keyed on this request's session
+	// hash being written to the link, so a concurrent second click changes nothing.
+	const consumed = `EXISTS (SELECT 1 FROM magic_links l WHERE l.token_hash = ? AND l.session_hash = ?)`;
+	const statements = [
+		db.prepare(`UPDATE magic_links SET used_at = ?, session_hash = ?
+			WHERE token_hash = ? AND used_at IS NULL AND expires_at > ? RETURNING email, return_to`)
+			.bind(now, sessionHash, tokenHash, now),
+		db.prepare(`INSERT INTO users (id, email, display_name, created_at, last_login_at)
+			SELECT ?, l.email, NULL, ?, ? FROM magic_links l WHERE l.token_hash = ? AND l.session_hash = ?
+			ON CONFLICT (email) DO UPDATE SET last_login_at = excluded.last_login_at`)
+			.bind(crypto.randomUUID(), now, now, tokenHash, sessionHash),
+		db.prepare(`INSERT INTO sessions (token_hash, user_id, created_at, expires_at, last_seen_at, user_agent)
+			SELECT ?, u.id, ?, ?, ?, ? FROM magic_links l JOIN users u ON u.email = l.email
+			WHERE l.token_hash = ? AND l.session_hash = ?`)
+			.bind(sessionHash, now, now + SESSION_TTL_MS, now, userAgent, tokenHash, sessionHash),
+	];
+	if (shouldLink && link.member_id && link.party_id && link.requester_browser_id) {
+		// The same ownership rules as the check above, re-asserted inside the transaction (the link may
+		// have been revoked by an unlink since, which sets member_id to NULL).
+		statements.push(db.prepare(`
+			UPDATE party_members SET user_id = (SELECT id FROM users WHERE email = ?), claimable = 0
+			WHERE id = ? AND party_id = ?
+				AND EXISTS (SELECT 1 FROM magic_links l WHERE l.token_hash = ? AND l.session_hash = ? AND l.member_id = party_members.id)
+				AND (party_members.browser_id = ? OR EXISTS (SELECT 1 FROM member_devices d WHERE d.member_id = party_members.id AND d.browser_id = ?))
+				AND (party_members.user_id IS NULL OR party_members.user_id = (SELECT id FROM users WHERE email = ?))
+				AND NOT EXISTS (SELECT 1 FROM party_members o WHERE o.party_id = party_members.party_id AND o.id <> party_members.id
+					AND o.user_id = (SELECT id FROM users WHERE email = ?))
+		`).bind(link.email, link.member_id, link.party_id, tokenHash, sessionHash, link.requester_browser_id,
+			link.requester_browser_id, link.email, link.email));
+	}
+	if (previous) statements.push(db.prepare(`DELETE FROM sessions WHERE token_hash = ? AND ${consumed}`).bind(previous.session_hash, tokenHash, sessionHash));
+	statements.push(db.prepare(`DELETE FROM sessions WHERE expires_at < ? AND ${consumed}`).bind(now, tokenHash, sessionHash));
+	const results = await db.batch(statements);
+	const used = results[0].results[0] as { email: string; return_to: string | null } | undefined;
+	if (!used) throw apiError(400, invalidLinkMessage);
+	const user = await db.prepare("SELECT id, email, display_name FROM users WHERE email = ?").bind(used.email)
+		.first<{ id: string; email: string; display_name: string | null }>();
+	if (!user) throw apiError(503, "Could not sign you in. Please request a new link.");
+	setSessionCookie(c, sessionToken);
+	const linked = shouldLink && (results[3]?.meta.changes ?? 0) > 0;
 
 	noStore(c);
-	return c.json({ user: toUserDto(user), returnTo: link.return_to });
+	return c.json({ user: toUserDto(user), returnTo: used.return_to, linked });
 });
 
 interface AccountPartyRow {
@@ -229,17 +321,41 @@ authRoutes.patch("/me", async (c) => {
 	return c.json({ user: toUserDto(updated) });
 });
 
+/**
+ * This browser forgets the account's memberships: its device rows go and, where it is the member's
+ * first browser, browser_id is cleared. The account still reaches those memberships after signing in
+ * again, and nobody else using this browser afterwards acts as that member.
+ */
+function forgetBrowserStatements(db: D1Database, userId: string, browserId: string | undefined): D1PreparedStatement[] {
+	if (!browserId) return [];
+	return [
+		db.prepare(`DELETE FROM member_devices WHERE browser_id = ?
+			AND member_id IN (SELECT id FROM party_members WHERE user_id = ?)`).bind(browserId, userId),
+		db.prepare("UPDATE party_members SET browser_id = NULL WHERE browser_id = ? AND user_id = ?").bind(browserId, userId),
+	];
+}
+
 authRoutes.post("/sign-out", async (c) => {
+	const db = requireDb(c);
 	const user = await getSessionUser(c);
-	if (user) await requireDb(c).prepare("DELETE FROM sessions WHERE token_hash = ?").bind(user.session_hash).run();
+	if (user) {
+		await db.batch([
+			db.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(user.session_hash),
+			...forgetBrowserStatements(db, user.id, getBrowserId(c)),
+		]);
+	}
 	clearSessionCookie(c);
 	noStore(c);
 	return c.json({ ok: true });
 });
 
 authRoutes.post("/sign-out-everywhere", async (c) => {
+	const db = requireDb(c);
 	const user = await requireUser(c);
-	await requireDb(c).prepare("DELETE FROM sessions WHERE user_id = ?").bind(user.id).run();
+	await db.batch([
+		db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(user.id),
+		...forgetBrowserStatements(db, user.id, getBrowserId(c)),
+	]);
 	clearSessionCookie(c);
 	noStore(c);
 	return c.json({ ok: true });

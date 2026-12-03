@@ -101,22 +101,6 @@ function readSessionToken(c: Context<AppEnv>): string | undefined {
 	return isValidToken(token) ? token : undefined;
 }
 
-/** Creates a session for the user, sets the cookie and returns the token hash. */
-export async function startSession(
-	c: Context<AppEnv>, db: D1Database, user: Pick<SessionUser, "id" | "email" | "display_name">,
-): Promise<string> {
-	const userId = user.id;
-	const token = generateToken();
-	const tokenHash = await hashToken(token);
-	const now = Date.now();
-	const userAgent = (c.req.header("User-Agent") ?? "").slice(0, 200) || null;
-	await db.prepare(`INSERT INTO sessions (token_hash, user_id, created_at, expires_at, last_seen_at, user_agent)
-		VALUES (?, ?, ?, ?, ?, ?)`).bind(tokenHash, userId, now, now + SESSION_TTL_MS, now, userAgent).run();
-	setSessionCookie(c, token);
-	c.set("session", Promise.resolve({ id: user.id, email: user.email, display_name: user.display_name, session_hash: tokenHash }));
-	return tokenHash;
-}
-
 async function lookupSession(c: Context<AppEnv>): Promise<SessionUser | null> {
 	const token = readSessionToken(c);
 	const db = c.env.DB;
@@ -158,4 +142,60 @@ export async function requireUser(c: Context<AppEnv>, message = "Please sign in 
 	const user = await getSessionUser(c);
 	if (!user) throw apiError(401, message);
 	return user;
+}
+
+/* ----- Login nonce: binds a magic link to the browser that asked for it ----- */
+
+export const LOGIN_COOKIE = "__Host-cd_login";
+export const LOGIN_NONCE_TTL_MS = 20 * 60 * 1000;
+
+/**
+ * The browser's login nonce, set (or refreshed) when it requests a link. Its hash is stored on the
+ * link; verifying from the same browser proves the requester and the clicker are the same person, so
+ * only then may a membership be linked. Reuses an existing nonce so several pending links stay valid.
+ */
+export function issueLoginNonce(c: Context<AppEnv>): string {
+	const existing = getCookie(c, LOGIN_COOKIE);
+	const nonce = isValidToken(existing) ? existing : generateToken();
+	setCookie(c, LOGIN_COOKIE, nonce, { path: "/", secure: true, httpOnly: true, sameSite: "Lax", maxAge: Math.floor(LOGIN_NONCE_TTL_MS / 1000) });
+	return nonce;
+}
+
+/** SHA-256 of this browser's login nonce cookie, or undefined. */
+export async function loginNonceHash(c: Context<AppEnv>): Promise<string | undefined> {
+	const nonce = getCookie(c, LOGIN_COOKIE);
+	return isValidToken(nonce) ? hashToken(nonce) : undefined;
+}
+
+/** "m•••@example.com": enough to recognise your own address, not to read someone else's. */
+export function maskEmail(email: string): string {
+	const at = email.lastIndexOf("@");
+	return `${email.slice(0, 1)}•••${email.slice(at)}`;
+}
+
+/* ----- Rate-limit keys ----- */
+
+/**
+ * The mailbox an address really delivers to, for rate limiting only: lower-cased, "+tag" removed,
+ * and for Gmail dots removed (googlemail.com = gmail.com). Never stored raw.
+ */
+export function rateLimitMailbox(email: string): string {
+	const at = email.lastIndexOf("@");
+	let local = email.slice(0, at).toLowerCase();
+	let domain = email.slice(at + 1).toLowerCase();
+	local = local.split("+")[0];
+	if (domain === "googlemail.com") domain = "gmail.com";
+	if (domain === "gmail.com") local = local.replace(/\./g, "");
+	return `${local}@${domain}`;
+}
+
+/** The client network for rate limiting: the IPv4 address, or the /64 prefix of an IPv6 address. */
+export function rateLimitNetwork(ip: string): string {
+	if (!ip.includes(":")) return ip;
+	const [head, tail = ""] = ip.toLowerCase().split("::");
+	const left = head ? head.split(":") : [];
+	const right = ip.includes("::") && tail ? tail.split(":") : [];
+	const missing = 8 - left.length - right.length;
+	const groups = ip.includes("::") ? [...left, ...Array(Math.max(missing, 0)).fill("0"), ...right] : left;
+	return `${groups.slice(0, 4).map((group) => group.replace(/^0+(?=.)/, "")).join(":")}::/64`;
 }

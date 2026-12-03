@@ -25,11 +25,11 @@ async function requestLink(DB, EMAIL, body, { headers = {}, url = "http://localh
 	return { status: response.status, text, data: text ? JSON.parse(text) : undefined, headers: response.headers };
 }
 
-async function verify(DB, token, headers = {}) {
+async function verify(DB, token, headers = {}, extra = {}) {
 	const response = await app.request("/api/auth/verify", {
 		method: "POST",
 		headers: { "Content-Type": "application/json", ...headers },
-		body: JSON.stringify({ token }),
+		body: JSON.stringify({ token, ...extra }),
 	}, { DB });
 	const text = await response.text();
 	return { status: response.status, text, data: text ? JSON.parse(text) : undefined, headers: response.headers };
@@ -83,7 +83,7 @@ test("requesting a link never reveals whether an account exists and sends a fest
 	for (const body of [message.text, message.html]) {
 		assert.match(body, /15 minutes/);
 		assert.match(body, /If you didn(?:'|&#39;)t ask for this, you can ignore it/);
-		assert.match(body, /http:\/\/localhost\/auth\/verify\?token=[\w-]{43}/, "localhost keeps its own origin");
+		assert.match(body, /http:\/\/localhost\/auth\/verify#token=[\w-]{43}/, "localhost keeps its own origin; the token is in the fragment");
 	}
 	// Only the hash is stored.
 	const token = EMAIL.lastToken("existing@example.com");
@@ -91,9 +91,11 @@ test("requesting a link never reveals whether an account exists and sends a fest
 
 	// Production and unknown hosts always link to https://christmasdo.app (a spoofed Host can't redirect the link).
 	await requestLink(DB, EMAIL, { email: "a@example.com" }, { url: "https://christmasdo.app/api/auth/magic-link" });
-	assert.match(EMAIL.sent.at(-1).text, /https:\/\/christmasdo\.app\/auth\/verify\?token=/);
+	assert.match(EMAIL.sent.at(-1).text, /https:\/\/christmasdo\.app\/auth\/verify#token=/);
 	await requestLink(DB, EMAIL, { email: "b@example.com" }, { url: "https://evil.example/api/auth/magic-link" });
-	assert.match(EMAIL.sent.at(-1).text, /https:\/\/christmasdo\.app\/auth\/verify\?token=/);
+	assert.match(EMAIL.sent.at(-1).text, /https:\/\/christmasdo\.app\/auth\/verify#token=/);
+	// Without a validated membership the email never carries request-chosen text such as a party name.
+	assert.ok(EMAIL.sent.every((message) => message.text.includes("Tap the button to sign in to Christmas Do.")));
 });
 
 test("emails, unknown fields and return paths are validated; only same-site paths are accepted", async () => {
@@ -136,7 +138,7 @@ test("links are rate limited per email and per client IP, storing only hashes", 
 	assert.equal((await requestLink(DB, EMAIL, { email: "one-more@example.com" }, { headers: { "CF-Connecting-IP": "198.51.100.1" } })).status, 202);
 
 	const keys = DB.sqlite.prepare("SELECT key FROM auth_rate_limits").all().map((row) => row.key);
-	assert.ok(keys.every((key) => /^(email|ip):[\da-f]{64}$/.test(key)), "no raw emails or IPs");
+	assert.ok(keys.every((key) => key === "global" || /^(email|email-day|ip):[\da-f]{64}$/.test(key)), "no raw emails or IPs");
 	assert.ok(!JSON.stringify(keys).includes("203.0.113.9"));
 
 	// Old windows are purged opportunistically.
@@ -267,99 +269,6 @@ test("CSRF: state-changing API requests from another origin are refused", async 
 	assert.equal(read.status, 200, "reads are not affected");
 });
 
-test("an invitee adds an email to their membership and is recognised on every signed-in device", async () => {
-	const { DB, party, gus, olivia } = await partyWithGuest();
-	const EMAIL = fakeEmail();
-	const partyPath = `/api/parties/${party.id}`;
-
-	// Only your own membership, and only with its party.
-	assert.equal((await requestLink(DB, EMAIL, { email: "gus@example.com", partyId: party.id, memberId: olivia.id }, { headers: { "X-Browser-Id": guestBrowser } })).status, 403);
-	assert.equal((await requestLink(DB, EMAIL, { email: "gus@example.com", partyId: party.id, memberId: gus.id }, { headers: { "X-Browser-Id": strangerBrowser } })).status, 403);
-	assert.equal((await requestLink(DB, EMAIL, { email: "gus@example.com", memberId: gus.id }, { headers: { "X-Browser-Id": guestBrowser } })).status, 400);
-	assert.equal((await requestLink(DB, EMAIL, { email: "gus@example.com", partyId: "00000000-0000-4000-8000-000000000000" })).status, 404);
-	assert.equal(EMAIL.sent.length, 0);
-
-	const requested = await requestLink(DB, EMAIL, { email: "gus@example.com", partyId: party.id, memberId: gus.id, returnTo: `/p/${party.id}` },
-		{ headers: { "X-Browser-Id": guestBrowser } });
-	assert.equal(requested.status, 202);
-	assert.match(EMAIL.sent[0].text, /“Acme Do”/, "the email names the party");
-	assert.match(EMAIL.sent[0].html, /Acme Do/);
-
-	// Opened on a phone that never visited the party: the membership is linked and the phone attached.
-	const verified = await verify(DB, EMAIL.lastToken(), { "X-Browser-Id": phoneBrowser });
-	assert.equal(verified.status, 200, verified.text);
-	assert.equal(verified.data.returnTo, `/p/${party.id}`);
-	const gusCookie = sessionCookieFrom(verified);
-	const userId = verified.data.user.id;
-	assert.equal(DB.sqlite.prepare("SELECT user_id FROM party_members WHERE id = ?").get(gus.id).user_id, userId);
-	assert.equal((await call(DB, "GET", partyPath, { browserId: phoneBrowser })).data.me.id, gus.id, "the phone is a device of Gus");
-
-	// A third browser, signed in, is Gus straight away; the guest list shows only hasAccount, never the email.
-	const tablet = await call(DB, "GET", partyPath, { browserId: tabletBrowser, headers: { Cookie: gusCookie } });
-	assert.deepEqual(tablet.data.me, { id: gus.id, name: "Gus", hasAccount: true });
-	assert.equal(tablet.data.members.find((member) => member.id === gus.id).hasAccount, true);
-	assert.equal(tablet.data.members.find((member) => member.id === gus.id).onApp, true);
-	const guests = await call(DB, "GET", `${partyPath}/guests`, { browserId: tabletBrowser, headers: { Cookie: gusCookie } });
-	assert.equal(guests.status, 200);
-	for (const response of [tablet, guests, await call(DB, "GET", partyPath)]) {
-		assert.ok(!response.text.includes("@example.com"), "emails never appear in party or guest responses");
-		assert.ok(!response.text.includes(userId), "user ids are not exposed either");
-	}
-	const rsvp = await call(DB, "PUT", `${partyPath}/guests/me`, { browserId: tabletBrowser, headers: { Cookie: gusCookie }, body: { rsvp: "yes" } });
-	assert.equal(rsvp.status, 200, rsvp.text);
-	assert.equal(DB.sqlite.prepare("SELECT rsvp FROM party_members WHERE id = ?").get(gus.id).rsvp, "yes");
-
-	// /me lists the party as joined.
-	const account = await me(DB, gusCookie);
-	assert.deepEqual(account.data.parties.map(({ id, role, memberName }) => ({ id, role, memberName })),
-		[{ id: party.id, role: "guest", memberName: "Gus" }]);
-
-	// The organiser can't edit another account's membership through a sign-in link either.
-	assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM party_members WHERE party_id = ?").get(party.id).n, 2, "no duplicates");
-});
-
-test("an account that already has a membership keeps it; the verifying browser joins it as a device", async () => {
-	const { DB, party, gus } = await partyWithGuest();
-	// Gus's account joined from the tablet first.
-	const gusCookie = await signIn(DB, "gus@example.com");
-	const tabletJoin = await call(DB, "POST", `/api/parties/${party.id}/members`, { browserId: tabletBrowser, headers: { Cookie: gusCookie }, body: { name: "Gus T" } });
-	assert.equal(tabletJoin.status, 201);
-	// The laptop membership (gus) then asks for a link to the same email; merging is out of scope.
-	const EMAIL = fakeEmail();
-	await requestLink(DB, EMAIL, { email: "gus@example.com", partyId: party.id, memberId: gus.id }, { headers: { "X-Browser-Id": guestBrowser } });
-	const verified = await verify(DB, EMAIL.lastToken(), { "X-Browser-Id": phoneBrowser });
-	assert.equal(verified.status, 200);
-	assert.equal(DB.sqlite.prepare("SELECT user_id FROM party_members WHERE id = ?").get(gus.id).user_id, null, "not merged");
-	assert.equal((await call(DB, "GET", `/api/parties/${party.id}`, { browserId: phoneBrowser })).data.me.id, tabletJoin.data.member.id);
-});
-
-test("signed-in joins link the account; a browser's existing membership is linked rather than duplicated", async () => {
-	const { DB, party, gus } = await partyWithGuest();
-	const path = `/api/parties/${party.id}/members`;
-	const cookie = await signIn(DB, "gus@example.com");
-	// Recognised by browser only: not linked silently.
-	const viewed = await call(DB, "GET", `/api/parties/${party.id}`, { browserId: guestBrowser, headers: { Cookie: cookie } });
-	assert.deepEqual(viewed.data.me, { id: gus.id, name: "Gus", hasAccount: false });
-	assert.equal(DB.sqlite.prepare("SELECT user_id FROM party_members WHERE id = ?").get(gus.id).user_id, null);
-	// Joining (re-saving the name) while signed in links it.
-	const joined = await call(DB, "POST", path, { browserId: guestBrowser, headers: { Cookie: cookie }, body: { name: "Gus" } });
-	assert.equal(joined.status, 200);
-	assert.equal(joined.data.member.id, gus.id);
-	assert.ok(DB.sqlite.prepare("SELECT user_id FROM party_members WHERE id = ?").get(gus.id).user_id);
-	assert.equal((await call(DB, "GET", `/api/parties/${party.id}`, { browserId: tabletBrowser, headers: { Cookie: cookie } })).data.me.id, gus.id);
-
-	// Someone else signed in on Gus's browser is not Gus, and joining doesn't touch Gus's row.
-	const sam = await signIn(DB, "sam@example.com");
-	assert.equal((await call(DB, "GET", `/api/parties/${party.id}`, { browserId: guestBrowser, headers: { Cookie: sam } })).data.me, null);
-	const samJoined = await call(DB, "POST", path, { browserId: guestBrowser, headers: { Cookie: sam }, body: { name: "Sam" } });
-	assert.equal(samJoined.status, 201, samJoined.text);
-	assert.notEqual(samJoined.data.member.id, gus.id);
-	assert.equal(DB.sqlite.prepare("SELECT name FROM party_members WHERE id = ?").get(gus.id).name, "Gus");
-	assert.equal(DB.sqlite.prepare("SELECT browser_id FROM party_members WHERE id = ?").get(samJoined.data.member.id).browser_id, null);
-	// Signed out, the browser is still Gus's (legacy browser identity).
-	assert.equal((await call(DB, "GET", `/api/parties/${party.id}`, { browserId: guestBrowser })).data.me.id, gus.id);
-});
-
 test("the organiser is recognised by their account; other accounts and old tokens are not organisers", async () => {
 	const { DB, party, organiser, olivia } = await partyWithGuest();
 	const path = `/api/parties/${party.id}`;
@@ -474,7 +383,8 @@ test("accounts: /me lists parties, display names are validated, and deletion wai
 	const { DB: DB2, party: party2, gus } = await partyWithGuest();
 	const EMAIL = fakeEmail();
 	await requestLink(DB2, EMAIL, { email: "gus@example.com", partyId: party2.id, memberId: gus.id }, { headers: { "X-Browser-Id": guestBrowser } });
-	const gusCookie = sessionCookieFrom(await verify(DB2, EMAIL.lastToken(), { "X-Browser-Id": guestBrowser }));
+	const gusCookie = sessionCookieFrom(await verify(DB2, EMAIL.lastToken(), { "X-Browser-Id": guestBrowser }, { linkMembership: true }));
+	assert.ok(DB2.sqlite.prepare("SELECT user_id FROM party_members WHERE id = ?").get(gus.id).user_id, "linked before deletion");
 	const removed = await call(DB2, "DELETE", "/api/auth/me", { headers: { Cookie: gusCookie } });
 	assert.equal(removed.status, 200);
 	assert.match(removed.headers.get("Set-Cookie"), /Max-Age=0/);

@@ -5,7 +5,7 @@ import type { AppEnv } from "../types.ts";
 import { venueTypes, type NormalizedVenue } from "../lib/geoapify.ts";
 import { isValidVenue, readSearch, snapshotHasVenue, validateSnapshot } from "../lib/search-snapshot.ts";
 import { getSessionUser } from "../lib/auth.ts";
-import { requireMember } from "../lib/party-auth.ts";
+import { requireMember, resolveMember } from "../lib/party-auth.ts";
 import { isRecord, isValidShareId, isValidUuid } from "../lib/validation.ts";
 
 export const searchRoutes = new Hono<AppEnv>();
@@ -19,20 +19,13 @@ export const searchRoutes = new Hono<AppEnv>();
  * keep per-browser voting unchanged.
  */
 async function resolveVoterId(c: Context<AppEnv>, db: D1Database, searchId: string, voterId: string): Promise<string> {
+	const partyId = await db.prepare("SELECT party_id FROM searches WHERE id = ?").bind(searchId).first<string | null>("party_id");
+	if (!partyId) return voterId;
 	const user = await getSessionUser(c);
-	if (user) {
-		const own = await db.prepare(`SELECT m.id FROM searches s JOIN party_members m ON m.party_id = s.party_id
-			WHERE s.id = ? AND m.user_id = ?`).bind(searchId, user.id).first<string>("id");
-		if (own) return `member:${own}`;
-	}
-	const browserId = voterId.toLowerCase();
-	const memberId = await db.prepare(`
-		SELECT m.id FROM searches s JOIN party_members m ON m.party_id = s.party_id
-		WHERE s.id = ? AND (m.browser_id = ?
-			OR m.id = (SELECT d.member_id FROM member_devices d WHERE d.party_id = s.party_id AND d.browser_id = ?))
-		LIMIT 1
-	`).bind(searchId, browserId, browserId).first<string>("id");
-	return memberId ? `member:${memberId}` : voterId;
+	// Same rule as getMember: the account's membership, else the voter's browser (never a browser row
+	// that belongs to a different signed-in account).
+	const member = await resolveMember(db, partyId, user?.id, voterId.toLowerCase());
+	return member ? `member:${member.id}` : voterId;
 }
 
 searchRoutes.post("/", async (c) => {

@@ -38,6 +38,17 @@ app.use("/api/*", async (c, next) => {
 		if (origin !== undefined && origin !== new URL(c.req.url).origin && origin !== PRODUCTION_ORIGIN) {
 			throw apiError(403, "This request came from another website, so it was blocked.");
 		}
+		// Defence in depth: browsers label cross-site requests even when Origin is stripped.
+		const fetchSite = c.req.header("Sec-Fetch-Site");
+		if (fetchSite !== undefined && fetchSite !== "same-origin" && fetchSite !== "none") {
+			throw apiError(403, "This request came from another website, so it was blocked.");
+		}
+		// JSON-only bodies: a form or text/plain post (which needs no CORS preflight) is refused.
+		const hasBody = c.req.raw.body !== null && c.req.header("Content-Length") !== "0";
+		const type = c.req.header("Content-Type");
+		if (hasBody && !/^application\/json\b/i.test(type ?? "")) {
+			throw apiError(415, "Send the request body as JSON.");
+		}
 	}
 	await next();
 });

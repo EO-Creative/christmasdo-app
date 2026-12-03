@@ -22,15 +22,25 @@ CREATE TABLE magic_links (
 	-- Set when an invitee asks for a link from a party: verifying links this membership to the account.
 	party_id TEXT REFERENCES parties(id) ON DELETE SET NULL,
 	member_id TEXT REFERENCES party_members(id) ON DELETE SET NULL,
+	-- The browser that asked for a membership link. Verifying links the membership only while that
+	-- browser still owns the row, and only from the requesting browser (see login_nonce_hash).
+	requester_browser_id TEXT,
+	-- SHA-256 of the requesting browser's __Host-cd_login nonce cookie: a forwarded link (or one opened
+	-- on another device) can sign in but never links a membership.
+	login_nonce_hash TEXT,
 	-- A validated same-origin relative path ("/p/<id>", "/?resume=create").
 	return_to TEXT CHECK (return_to IS NULL OR (length(return_to) BETWEEN 1 AND 500 AND substr(return_to, 1, 1) = '/')),
 	created_at INTEGER NOT NULL,
 	expires_at INTEGER NOT NULL,
-	used_at INTEGER
+	used_at INTEGER,
+	-- SHA-256 of the session the link started (set atomically with used_at).
+	session_hash TEXT
 );
 
 CREATE INDEX magic_links_by_email ON magic_links(email, created_at);
 CREATE INDEX magic_links_by_expiry ON magic_links(expires_at);
+CREATE INDEX magic_links_by_member ON magic_links(member_id) WHERE member_id IS NOT NULL;
+CREATE INDEX magic_links_by_party ON magic_links(party_id) WHERE party_id IS NOT NULL;
 
 CREATE TABLE sessions (
 	token_hash TEXT PRIMARY KEY NOT NULL,
@@ -45,7 +55,8 @@ CREATE TABLE sessions (
 CREATE INDEX sessions_by_user ON sessions(user_id);
 CREATE INDEX sessions_by_expiry ON sessions(expires_at);
 
--- Fixed one-hour windows for magic-link requests. Keys are 'email:<sha256>' / 'ip:<sha256>', never raw.
+-- Fixed windows for magic-link requests (hourly per email / IP / globally, daily per email). Keys are
+-- '<kind>:<sha256>' (or 'global'), never a raw email or IP.
 CREATE TABLE auth_rate_limits (
 	key TEXT NOT NULL,
 	window_start INTEGER NOT NULL,

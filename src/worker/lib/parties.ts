@@ -176,6 +176,9 @@ export async function unlinkMemberDevices(
 		// Nobody can see a match without a device; whoever links the row next opts in again.
 		db.prepare(`DELETE FROM santa_participants WHERE member_id = ? AND party_id = ? AND ${notInDraw}`)
 			.bind(memberId, partyId, ...guard),
+		// Pending sign-in links for this row can no longer link it (0013).
+		db.prepare(`UPDATE magic_links SET member_id = NULL WHERE member_id = ? AND ${notInDraw}`)
+			.bind(memberId, ...guard),
 	]);
 	return (updated.meta.changes ?? 0) > 0;
 }

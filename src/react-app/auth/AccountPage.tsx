@@ -157,7 +157,10 @@ function SessionsCard() {
 	return (
 		<section className="card" aria-labelledby="account-sessions-heading">
 			<h2 id="account-sessions-heading">Signing out</h2>
-			<p className="card-lead">“Everywhere” signs out every phone, laptop and browser where you’ve opened a sign-in link.</p>
+			<p className="card-lead">
+				This device will forget your parties until you sign in again. “Everywhere” also signs out every other phone,
+				laptop and browser where you’ve opened a sign-in link.
+			</p>
 			<div className="cluster">
 				<button type="button" className="btn btn-secondary" disabled={busy} onClick={() => void run(false)}>Sign out</button>
 				<button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void run(true)}>Sign out everywhere</button>

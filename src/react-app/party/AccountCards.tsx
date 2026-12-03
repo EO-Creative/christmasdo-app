@@ -5,7 +5,7 @@
  * - DeletePartyCard: the organiser's danger zone.
  */
 import { useId, useState, type FormEvent } from "react";
-import { signInHref } from "../auth/auth-api";
+import { linkMembershipToAccount, signInHref } from "../auth/auth-api";
 import { useAuth } from "../auth/auth-context";
 import { SignInForm } from "../auth/SignInForm";
 import { Link } from "../components/Link";
@@ -59,19 +59,19 @@ export function SecurePartyCard() {
 }
 
 export function OtherDevicesCard() {
-	const { partyId, me, api, refresh } = usePartyContext();
+	const { partyId, me, refresh } = usePartyContext();
 	const { user, refresh: refreshAuth } = useAuth();
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
 	if (!me || me.hasAccount || user === undefined) return null;
 
 	if (user) {
-		// Signed in, but this membership came from this browser: re-joining links it to the account.
+		// Signed in, but this membership came from this browser: linking it is an explicit choice.
 		const link = async () => {
 			setBusy(true);
 			setError("");
 			try {
-				await api(`/api/parties/${partyId}/members`, { method: "POST", json: { name: me.name } });
+				await linkMembershipToAccount(partyId);
 				await refresh();
 				void refreshAuth();
 			} catch (caught) {
@@ -100,7 +100,7 @@ export function OtherDevicesCard() {
 				returnTo={partyTabHref(partyId, "overview")}
 				lead={<>Optional: get a sign-in link and you’ll be “{me.name}” on your phone, laptop or any browser. Your email is never shown to the party.</>}
 				submitLabel="Get a sign-in link"
-				hint="No password. Skip this if you only use this device."
+				hint="No password. Open the link on this device to link your place; skip this if you only use this device."
 			/>
 		</section>
 	);

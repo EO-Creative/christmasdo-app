@@ -122,14 +122,23 @@ export async function getMember(c: Context<AppEnv>, partyId: string): Promise<Pa
 	const browserId = getBrowserId(c);
 	if (!isValidUuid(partyId)) return undefined;
 	const user = await getSessionUser(c);
-	const db = requireDb(c);
-	if (user) {
-		const own = await findMemberByUser(db, partyId, user.id);
+	return resolveMember(requireDb(c), partyId, user?.id, browserId);
+}
+
+/**
+ * The one member-resolution rule (used by {@link getMember} and shortlist votes): the account's own
+ * membership, else the browser's, ignoring a browser row that belongs to a different signed-in account.
+ */
+export async function resolveMember(
+	db: D1Database, partyId: string, userId: string | undefined, browserId: string | undefined,
+): Promise<PartyMemberRow | undefined> {
+	if (userId) {
+		const own = await findMemberByUser(db, partyId, userId);
 		if (own) return own;
 	}
 	if (!browserId) return undefined;
 	const byBrowser = await findMemberByBrowser(db, partyId, browserId);
-	if (byBrowser && user && byBrowser.user_id && byBrowser.user_id !== user.id) return undefined;
+	if (byBrowser && userId && byBrowser.user_id && byBrowser.user_id !== userId) return undefined;
 	return byBrowser;
 }
 

@@ -197,8 +197,10 @@ partyRoutes.get("/:partyId", async (c) => {
 	return c.json({
 		party: toPartyDto(party),
 		// onApp: false for organiser-added (or unlinked) names nobody has picked up on a device yet.
-		// hasAccount: the member signed in from this party (never the email itself).
-		members: members.map((member) => ({ ...toMemberDto(member), onApp: member.on_app === 1, hasAccount: member.has_account === 1 })),
+		// hasAccount (never the email itself) only for the organiser; everyone else sees it for `me` only.
+		members: members.map((member) => ({
+			...toMemberDto(member), onApp: member.on_app === 1, ...(admin ? { hasAccount: member.has_account === 1 } : {}),
+		})),
 		me: me ? { ...toMemberDto(me), hasAccount: Boolean(me.user_id) } : null,
 		isAdmin: admin,
 		// True once an organiser account runs the party (organiser links no longer apply).
@@ -312,16 +314,11 @@ partyRoutes.post("/:partyId/members", async (c) => {
 	if (namesake) throw apiError(409, namesakeMessage(namesake));
 
 	if (existing) {
-		// Rename (works for any of the member's devices). Signed in on a browser whose membership has
-		// no account yet: joining links it to the account, so it is one person rather than a duplicate.
-		const userId = user?.id ?? null;
-		const renamed = await db.prepare(`
-			UPDATE party_members SET name = ?,
-				user_id = CASE WHEN user_id IS NULL AND ? IS NOT NULL
-					AND NOT EXISTS (SELECT 1 FROM party_members o WHERE o.party_id = ? AND o.user_id = ?)
-					THEN ? ELSE user_id END
-			WHERE id = ? AND party_id = ? RETURNING id, name
-		`).bind(name, userId, party.id, userId, userId, existing.id, party.id).first<Pick<PartyMemberRow, "id" | "name">>();
+		// Rename (works for any of the member's devices). Never links the account: that is an explicit
+		// step (POST /members/me/link-account), so a session someone else started on this browser can't
+		// quietly take over the membership.
+		const renamed = await db.prepare("UPDATE party_members SET name = ? WHERE id = ? AND party_id = ? RETURNING id, name")
+			.bind(name, existing.id, party.id).first<Pick<PartyMemberRow, "id" | "name">>();
 		if (!renamed) throw apiError(404, "You are no longer part of this party.");
 		noStore(c);
 		return c.json({ member: toMemberDto(renamed) }, 200);
@@ -361,6 +358,30 @@ partyRoutes.post("/:partyId/members", async (c) => {
 	}
 	noStore(c);
 	return c.json({ member: toMemberDto(member) }, member.id === newId ? 201 : 200);
+});
+
+/**
+ * Signed in: links the membership this browser already has (joined before signing in) to the account,
+ * so every signed-in device is that member. Only for a row with no account yet, and only when the
+ * account has no other membership in the party. Never automatic: the "Link to my account" button.
+ */
+partyRoutes.post("/:partyId/members/me/link-account", async (c) => {
+	const db = requireDb(c);
+	const user = await requireUser(c);
+	const browserId = requireBrowserId(c);
+	const party = await requireParty(c, c.req.param("partyId"));
+	if (await findMemberByUser(db, party.id, user.id)) throw apiError(409, "Your account already has a place in this party.");
+	const member = await findMemberByBrowser(db, party.id, browserId);
+	if (!member) throw apiError(403, "Join this party first.");
+	if (member.user_id) throw apiError(409, "This place in the party already belongs to an account.");
+	const linked = await db.prepare(`
+		UPDATE party_members SET user_id = ? WHERE id = ? AND party_id = ? AND user_id IS NULL
+			AND NOT EXISTS (SELECT 1 FROM party_members o WHERE o.party_id = ? AND o.user_id = ?)
+		RETURNING id, name
+	`).bind(user.id, member.id, party.id, party.id, user.id).first<Pick<PartyMemberRow, "id" | "name">>();
+	if (!linked) throw apiError(409, "Could not link your account. Reload and try again.");
+	noStore(c);
+	return c.json({ member: { ...toMemberDto(linked), hasAccount: true } });
 });
 
 /**

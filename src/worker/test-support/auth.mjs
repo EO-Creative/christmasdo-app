@@ -43,11 +43,18 @@ export function testEmail(prefix = "organiser") {
 	return `${prefix}-${counter}@example.com`;
 }
 
-/** The `name=value` cookie pair from a response's Set-Cookie header (or undefined). */
-export function sessionCookieFrom(response) {
+export const LOGIN_COOKIE = "__Host-cd_login";
+
+/** The `name=value` pair of cookie `name` from a response's Set-Cookie headers (or undefined). */
+export function cookiePairFrom(response, name) {
 	const header = response.headers.get("Set-Cookie") ?? "";
-	const match = new RegExp(`${SESSION_COOKIE}=([^;]*)`).exec(header);
-	return match && match[1] ? `${SESSION_COOKIE}=${match[1]}` : undefined;
+	const match = new RegExp(`${name}=([^;]*)`).exec(header);
+	return match && match[1] ? `${name}=${match[1]}` : undefined;
+}
+
+/** The session cookie pair from a response (or undefined). */
+export function sessionCookieFrom(response) {
+	return cookiePairFrom(response, SESSION_COOKIE);
 }
 
 /**

@@ -75,9 +75,17 @@ Cloudflare serves `index.html` for unknown navigation paths (`not_found_handling
   organiser; `party_members.user_id` links a member to an account (unique per party). A signed-in user is
   their member on every device. Membership is linked only by joining while signed in, by claiming a
   guest row while signed in, or by a magic link requested with `{ partyId, memberId }` for the caller's
-  own membership — never silently because a browser matches.
+  own membership — never silently because a browser matches, and never by renaming. Explicit paths:
+  `POST /members/me/link-account` (signed in, this browser's account-less row) and the verify page's
+  "Yes, that's me" (only for a link opened in the browser that requested it — `__Host-cd_login` nonce —
+  while that browser still owns the row). Verify never adds `member_devices` rows. Unlinking/re-opening a
+  member revokes pending links (`magic_links.member_id = NULL`); sign-out detaches this browser from the
+  account's memberships. `hasAccount` is returned for `me` and, for every member, to the organiser only.
 - **CSRF**: every non-GET `/api/*` request with an `Origin` header must come from this origin or
-  https://christmasdo.app (index.ts middleware). Keep bodies JSON.
+  https://christmasdo.app, a `Sec-Fetch-Site` header must be `same-origin`/`none`, and any body must be
+  `Content-Type: application/json` (415 otherwise) — index.ts middleware. Tests that post bodies must set it.
+- Member resolution lives in ONE place: `resolveMember(db, partyId, userId, browserId)` (party-auth.ts),
+  used by `getMember` and shortlist votes.
 - **Browser id**: random UUID in localStorage `christmasdo-voter-id` (`getBrowserId()`), sent as
   `X-Browser-Id`. It is also the shortlist `voterId`. Lightweight, link-based identity, not sign-in.
 - **Member**: a `party_members` row binding a browser id and/or an account to a display name. `me` in the client. `getMember`

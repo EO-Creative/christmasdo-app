@@ -45,8 +45,25 @@ export function requestMagicLink(body: MagicLinkRequest): Promise<{ ok: true; me
 	return requestJson("/api/auth/magic-link", jsonInit("POST", body));
 }
 
-export function verifyMagicLink(token: string): Promise<{ user: AuthUser; returnTo: string | null }> {
-	return requestJson("/api/auth/verify", jsonInit("POST", { token }));
+export interface VerifyPreview {
+	/** Masked address, e.g. "m•••@example.com". */
+	email: string;
+	/** Present when confirming may also link the person's place in a party (same browser that asked). */
+	membership: { partyName: string; memberName: string } | null;
+}
+
+/** Read-only: what signing in with this link would do. Never uses the link up. */
+export function previewMagicLink(token: string): Promise<VerifyPreview> {
+	return requestJson("/api/auth/verify/preview", jsonInit("POST", { token }));
+}
+
+export function verifyMagicLink(token: string, linkMembership: boolean): Promise<{ user: AuthUser; returnTo: string | null; linked: boolean }> {
+	return requestJson("/api/auth/verify", jsonInit("POST", { token, linkMembership }));
+}
+
+/** Signed in: make this browser's existing place in the party belong to the account. */
+export function linkMembershipToAccount(partyId: string): Promise<{ member: { id: string; name: string; hasAccount: boolean } }> {
+	return requestJson(`/api/parties/${encodeURIComponent(partyId)}/members/me/link-account`, jsonInit("POST"));
 }
 
 export function updateProfile(displayName: string | null): Promise<{ user: AuthUser }> {
@@ -68,6 +85,12 @@ export function signInHref(returnTo = window.location.pathname + window.location
 
 /** Only same-site paths (mirrors the server's check) — never an absolute or protocol-relative URL. */
 export function safeReturnPath(value: string | null | undefined, fallback = "/account"): string {
-	if (!value || !value.startsWith("/") || value.startsWith("//") || value.includes("\\")) return fallback;
-	return value;
+	// eslint-disable-next-line no-control-regex
+	if (!value || !value.startsWith("/") || value.startsWith("//") || value.includes("\\") || /[\u0000-\u001f\u007f]/.test(value)) return fallback;
+	try {
+		const url = new URL(value, window.location.origin);
+		return url.origin === window.location.origin ? `${url.pathname}${url.search}${url.hash}` : fallback;
+	} catch {
+		return fallback;
+	}
 }

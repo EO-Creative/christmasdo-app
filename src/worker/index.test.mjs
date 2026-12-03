@@ -85,6 +85,9 @@ class MemoryD1 {
 	}
 }
 
+/** Mutating API requests must send JSON (CSRF hardening in index.ts). */
+const json = { "Content-Type": "application/json" };
+
 const testSnapshot = {
 	location: { label: "York, UK", lat: 53.96, lon: -1.08 },
 	groupSize: 10,
@@ -633,12 +636,12 @@ test("interpretation endpoint enforces the daily AI cap and falls back without D
 		calls++;
 		return { model: "clef-flash", answers: Object.fromEntries(Object.keys(input.questions).map((id) => [id, { type: "noul", noul: id === "type.food" ? 0.9 : 0 }])) };
 	} };
-	const request = (env) => app.request("/api/interpret", { method: "POST", body: JSON.stringify({ prompt: "An Italian dinner" }) }, env);
+	const request = (env) => app.request("/api/interpret", { method: "POST", headers: json, body: JSON.stringify({ prompt: "An Italian dinner" }) }, env);
 	assert.equal((await (await request({ AI })).json()).source, "rules");
 	for (let index = 0; index < 100; index++) assert.equal((await (await request({ AI, DB: database })).json()).source, "ai");
 	assert.equal((await (await request({ AI, DB: database })).json()).source, "rules");
 	assert.equal(calls, 100);
-	assert.equal((await app.request("/api/interpret", { method: "POST", body: JSON.stringify({ prompt: "x".repeat(501) }) }, { AI, DB: database })).status, 400);
+	assert.equal((await app.request("/api/interpret", { method: "POST", headers: json, body: JSON.stringify({ prompt: "x".repeat(501) }) }, { AI, DB: database })).status, 400);
 });
 
 test("venue search validates saved filters and persists them in shared snapshots", async () => {
@@ -653,11 +656,11 @@ test("venue search validates saved filters and persists them in shared snapshots
 		assert.equal((await app.request(`/api/venues?${params}`, {}, bindings)).status, 400);
 	});
 	const database = new MemoryD1();
-	const create = await app.request("/api/searches", { method: "POST", body: JSON.stringify({ ...testSnapshot, intent }) }, { DB: database });
+	const create = await app.request("/api/searches", { method: "POST", headers: json, body: JSON.stringify({ ...testSnapshot, intent }) }, { DB: database });
 	const { id } = await create.json();
 	const shared = await (await app.request(`/api/searches/${id}`, {}, { DB: database })).json();
 	assert.deepEqual(shared.snapshot.intent, intent);
-	assert.equal((await app.request("/api/searches", { method: "POST", body: JSON.stringify({ ...testSnapshot, intent: { ...intent, cuisineCategories: ["not.allowed"] } }) }, { DB: database })).status, 400);
+	assert.equal((await app.request("/api/searches", { method: "POST", headers: json, body: JSON.stringify({ ...testSnapshot, intent: { ...intent, cuisineCategories: ["not.allowed"] } }) }, { DB: database })).status, 400);
 });
 
 test("venue search retains mapped price and capacity without inventing either", async () => {
@@ -676,17 +679,17 @@ test("venue search retains mapped price and capacity without inventing either", 
 
 test("map-discovered venues can be saved and voted on without losing existing results", async () => {
 	const database = new MemoryD1();
-	const create = await app.request("/api/searches", { method: "POST", body: JSON.stringify(multiCategorySnapshot) }, { DB: database });
+	const create = await app.request("/api/searches", { method: "POST", headers: json, body: JSON.stringify(multiCategorySnapshot) }, { DB: database });
 	const { id } = await create.json();
 	const venue = { ...activityVenue, id: "new-map-venue", tags: { name: "Map discovery" } };
-	const post = (body) => app.request(`/api/searches/${id}/shortlist`, { method: "POST", body: JSON.stringify(body) }, { DB: database });
+	const post = (body) => app.request(`/api/searches/${id}/shortlist`, { method: "POST", headers: json, body: JSON.stringify(body) }, { DB: database });
 	assert.equal((await post({ action: "add", venueId: venue.id, entries: [{ type: "activities", venue }, { type: "food", venue }] })).status, 200);
 	assert.equal((await post({ action: "add", venueId: venue.id, entries: [{ type: "activities", venue }] })).status, 200);
 	const saved = await (await app.request(`/api/searches/${id}`, {}, { DB: database })).json();
 	assert.equal(saved.snapshot.results.activities.filter((item) => item.id === venue.id).length, 1);
 	assert.ok(saved.snapshot.results.food.some((item) => item.id === venue.id));
 	assert.ok(saved.snapshot.results.food.some((item) => item.id === "restaurant-1"));
-	const vote = await app.request(`/api/searches/${id}/votes`, { method: "POST", body: JSON.stringify({ venueId: venue.id, category: "food", voterId: "123e4567-e89b-42d3-a456-426614174000", voted: true }) }, { DB: database });
+	const vote = await app.request(`/api/searches/${id}/votes`, { method: "POST", headers: json, body: JSON.stringify({ venueId: venue.id, category: "food", voterId: "123e4567-e89b-42d3-a456-426614174000", voted: true }) }, { DB: database });
 	assert.equal(vote.status, 200);
 	assert.equal((await post({ action: "add", venueId: "bad", entries: [{ type: "food", venue }] })).status, 400);
 });
