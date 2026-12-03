@@ -1,5 +1,5 @@
 import {
-	activityTaxonomy, cuisineTaxonomy, drinkTaxonomy, knownVenues, taxonomyCategory, vibeKeyword, vibeKeywords,
+	activityTaxonomy, commonPlaceNames, cuisineTaxonomy, drinkTaxonomy, knownVenues, taxonomyCategory, vibeKeyword, vibeKeywords,
 	type KnownVenue, type TaxonomyCategory, type VenueType,
 } from "./venue-taxonomy.ts";
 
@@ -51,7 +51,8 @@ export const MAX_REFERENCE_NAME_LENGTH = 80;
 
 const venueTypes: VenueType[] = ["activities", "food", "drinks"];
 
-const socialGameAlternatives = ["entertainment.bowling_alley", "entertainment.miniature_golf", "entertainment.amusement_arcade"];
+/** Searched when social games are wanted (darts bars themselves come from the Drinks data). */
+export const socialGameAlternatives: readonly string[] = Object.freeze(["entertainment.bowling_alley", "entertainment.miniature_golf", "entertainment.amusement_arcade"]);
 
 /** Kept for saved snapshots: these exact detail strings were produced by earlier versions. */
 const socialGameReferences: Array<{ terms: RegExp; detail: string }> = [
@@ -315,6 +316,29 @@ export function excludedActivityCategories(prompt: string): string[] {
 }
 
 /** Every category and keyword the description explicitly rules out ("no karaoke", "not Italian"). */
+/** Whether the description itself asks for a category or keyword (used to keep it when an example venue is removed). */
+export function directlyRequested(prompt: string, id: string): boolean {
+	const text = prompt.trim();
+	const entry = [...activityTaxonomy, ...cuisineTaxonomy, ...drinkTaxonomy].find((item) => item.id === id);
+	if (entry) return termsMatch(entry, text, requestedMatch);
+	const keyword = vibeKeyword(id);
+	return Boolean(keyword && requestedMatch(text, keyword.terms));
+}
+
+/** Whether the description itself asks for social games (darts, ping pong, "social games"…). */
+export function socialGamesRequested(prompt: string): boolean {
+	return requestedMatch(prompt.trim(), directSocialGames) || vibeKeywords.some((keyword) => keyword.socialGame && requestedMatch(prompt.trim(), keyword.terms));
+}
+
+/** The description with an example venue's name blanked out, so its own words do not count as requests. */
+export function withoutReferenceName(prompt: string, name: string): string {
+	const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	let text = prompt.replace(new RegExp(escaped, "gi"), " ");
+	const known = knownVenueFor(name);
+	if (known) text = text.replace(new RegExp(known.match.source, "gi"), " ");
+	return text;
+}
+
 export function excludedTerms(prompt: string): string[] {
 	const text = prompt.trim();
 	return [
@@ -328,16 +352,40 @@ export function excludedTerms(prompt: string): string[] {
 
 const referenceTrigger = /\b((?:somewhere|something|someplace|place|places|venue|venues|spot|anywhere|bar|restaurant|pub)\s+)?((?:a\s+(?:bit|little)|kind\s+of|sort\s+of|just|more|really)\s+)?(like|similar\s+to|such\s+as|akin\s+to|in\s+the\s+style\s+of|along\s+the\s+lines\s+of|the\s+same\s+as|same\s+vibe\s+as|the\s+vibe\s+of|reminds?\s+(?:me|us)\s+of|(?:loved|enjoyed|liked)|(?:went|been)\s+to)\s+/gi;
 const referenceStop = /[,.;!?()\n]|\s(?:and|or|but|with|for|near|in|on|at|then|so|because|which|that|where|who|last|this|next|again|though|please|plus|maybe|instead|before|after|was|were|is|are|as|if|from|to|we|they|it)\b/i;
+/** "The Crown and Anchor": a capitalised name continues over "and"/"&" when capitalised words follow. */
+const nameContinuation = /^\s(?:and|&)\s+(\p{Lu}[\p{L}\p{N}'’]*(?:\s+\p{Lu}[\p{L}\p{N}'’]*){0,2})(?=$|[\s,.;!?)])/u;
 const verbBeforeLike = /(?:\b(?:would|we|i|they|you|people|everyone|folks|team|guys|also|really|might|may|do|don't|doesn't|did|didn't|feel|feels|look|looks|seem|seems|sound|sounds|still|all|who)|'d)\s*$/i;
-const genericReferenceWords = /\b(?:food|foods|restaurants?|places?|bars?|pubs?|venues?|spots?|night|nights|out|vibes?|style|ones?|cuisine|kind|sort|thing|things|stuff|experience|atmosphere|setting|evening|party|do)\b/gi;
+const genericReferenceWords = /\b(?:food|foods|restaurants?|places?|bars?|pubs?|clubs?|venues?|spots?|hotels?|night|nights|out|vibes?|style|ones?|cuisine|kind|sort|thing|things|stuff|experience|atmosphere|setting|evening|party|do)\b/gi;
 const nonVenueWords = /^(?:that|this|it|them|those|these|before|usual|ours?|theirs?|what|anything|something|somewhere|everything|everyone|one|the\s+\w+\s+(?:before|last\s+\w+)|last\s+(?:time|year|christmas|week|month)|a|an|some|the|to|me|us|you|him|her|we|i)$/i;
+/** Plans and occasions, not venues ("something like Christmas dinner", "like Secret Santa"). */
+const nonVenuePhrases = /^(?:the\s+)?(?:(?:a\s+)?(?:christmas|xmas|festive|office|work|team|staff|company|leaving|summer|winter)\s+(?:dinner|lunch|meal|party|parties|do|drinks|night|outing|social|celebration|market|jumper|break)s?|secret\s+santa|team[\s-]?building|a\s+(?:meal|night\s+out|knees[\s-]up)|christmas|xmas|new\s+year(?:['’]s)?(?:\s+eve)?|last\s+year(?:['’]s)?(?:\s+\w+)?|before)$/i;
 
 function knownVenueFor(name: string): KnownVenue | undefined {
 	const lower = name.toLocaleLowerCase();
 	return knownVenues.find((venue) => venue.name.toLocaleLowerCase() === lower) ?? knownVenues.find((venue) => venue.match.test(name));
 }
 
+/** Comparison key for example-venue names: case, accents, punctuation, "The" and possessives ignored. */
+export function referenceKey(name: string): string {
+	return name.toLocaleLowerCase().normalize("NFKD").replace(/\p{M}/gu, "").replace(/['’]s\b/g, "").replace(/&/g, " and ")
+		.replace(/[^\p{L}\p{N}]+/gu, " ").replace(/^the\s+/, "").trim();
+}
+
+/**
+ * Towns, cities and well-known areas, or a part of the search location's own label ("Leeds, West Yorkshire"):
+ * "somewhere like Shoreditch" names an area, not a venue to look up.
+ */
+export function isLikelyPlaceName(name: string, locationLabel?: string): boolean {
+	const key = referenceKey(name);
+	if (!key) return true;
+	if (commonPlaceNames.test(key)) return true;
+	if (!locationLabel) return false;
+	const parts = locationLabel.split(/[,/]/).map(referenceKey).filter(Boolean);
+	return parts.some((part) => part === key || part.split(" ").includes(key) && key.length >= 4);
+}
+
 function isGenericPhrase(phrase: string): boolean {
+	if (nonVenuePhrases.test(phrase.trim())) return true;
 	const remaining = phrase.replace(genericReferenceWords, " ").replace(/\s+/g, " ").trim();
 	if (!remaining || nonVenueWords.test(remaining) || /^(?:a|an|some|any|my|our|their|your)\b/i.test(phrase)) return true;
 	const covers = (terms: RegExp | undefined) => {
@@ -352,14 +400,18 @@ function isGenericPhrase(phrase: string): boolean {
 /**
  * Example venue names in a description: well-known venues anywhere ("we liked flight club"), and names after
  * "like", "similar to", "such as" … ("somewhere like The Alchemist"). Generic phrases ("like Italian food",
- * "I'd like to") are ignored. At most three, in order of appearance.
+ * "I'd like to", "like Christmas dinner") and places ("like Leeds", or parts of `locationLabel`) are
+ * ignored. At most three, in order of appearance.
  */
-export function extractReferenceNames(prompt: string): string[] {
+export function extractReferenceNames(prompt: string, locationLabel?: string): string[] {
 	const text = prompt.trim();
 	const found: Array<{ name: string; index: number }> = [];
+	const add = (name: string, index: number) => {
+		if (!found.some((item) => referenceKey(item.name) === referenceKey(name))) found.push({ name, index });
+	};
 	for (const venue of knownVenues) {
 		const match = new RegExp(venue.match.source, "i").exec(text);
-		if (match && requestedMatch(text, venue.match)) found.push({ name: venue.name, index: match.index });
+		if (match && requestedMatch(text, venue.match)) add(venue.name, match.index);
 	}
 	const anchoredSimilarity = /\b(?:similar|same|like\s+(?:that|it|this|them)|that\s+kind|that\s+sort)\b/i.test(text);
 	for (const match of text.matchAll(referenceTrigger)) {
@@ -369,26 +421,33 @@ export function extractReferenceNames(prompt: string): string[] {
 		if (bare && verbBeforeLike.test(text.slice(0, match.index))) continue;
 		if (verb && !anchoredSimilarity) continue;
 		const start = match.index + match[0].length;
-		let candidate = text.slice(start, start + 120);
-		const stop = candidate.search(referenceStop);
-		if (stop >= 0) candidate = candidate.slice(0, stop);
-		candidate = candidate.trim().replace(/^the\s+(?=[a-z])/, "").replace(/['’]s$/, "").trim();
+		const rest = text.slice(start, start + 120);
+		const stop = rest.search(referenceStop);
+		let candidate = (stop >= 0 ? rest.slice(0, stop) : rest).trim().replace(/^the\s+(?=[a-z])/, "");
+		const capitalised = /^(?:The\s+)?\p{Lu}|^\p{N}/u.test(candidate);
+		if (stop >= 0 && capitalised && !knownVenueFor(candidate)) {
+			const continuation = nameContinuation.exec(rest.slice(stop));
+			if (continuation && !knownVenueFor(continuation[1]) && !isGenericPhrase(continuation[1]) && !isLikelyPlaceName(continuation[1], locationLabel)) {
+				candidate = `${candidate} and ${continuation[1]}`;
+			}
+		}
+		candidate = candidate.trim();
 		const words = candidate.split(/\s+/).filter(Boolean);
-		if (!words.length || words.length > 5) continue;
-		const known = knownVenueFor(candidate);
+		if (!words.length || words.length > 6) continue;
+		// Check the curated list before stripping a possessive ("Nando's" is a known venue, "Nando" is not).
+		const known = knownVenueFor(candidate) ?? knownVenueFor(candidate.replace(/['’]s$/, ""));
 		if (known) {
-			if (!found.some((item) => item.name === known.name)) found.push({ name: known.name, index: start });
+			add(known.name, start);
 			continue;
 		}
 		// Without a "somewhere/place" cue, a proper name is required ("like Dishoom", not "like going out").
-		const capitalised = /^(?:The\s+)?\p{Lu}|^\p{N}/u.test(candidate);
 		if ((bare || verb) && !capitalised) continue;
-		if (isGenericPhrase(candidate)) continue;
+		if (isGenericPhrase(candidate) || isLikelyPlaceName(candidate, locationLabel)) continue;
 		const prefix = text.slice(clauseStartBefore(text, match.index), match.index);
 		if (negationTerms.test(prefix)) continue;
 		const name = candidate.slice(0, MAX_REFERENCE_NAME_LENGTH).trim();
-		if (!isValidReferenceName(name)) continue;
-		if (!found.some((item) => item.name.toLocaleLowerCase() === name.toLocaleLowerCase())) found.push({ name, index: start });
+		if (name.length < 2 || !isValidReferenceName(name)) continue;
+		add(name, start);
 	}
 	return found.sort((first, second) => first.index - second.index).slice(0, MAX_REFERENCE_VENUES).map(({ name }) => name);
 }
@@ -427,7 +486,7 @@ export interface ParsedDescription {
 }
 
 /** The phrase-rule reading of a description, before reference venues are applied. */
-export function parseDescription(prompt: string): ParsedDescription {
+export function parseDescription(prompt: string, locationLabel?: string): ParsedDescription {
 	const text = prompt.trim();
 	const cuisineMatches = cuisineTaxonomy.filter((entry) => termsMatch(entry, text, requestedMatch)).map(({ id }) => id);
 	const activityMatches = activityTaxonomy.filter((entry) => termsMatch(entry, text, requestedMatch)).map(({ id }) => id);
@@ -480,7 +539,7 @@ export function parseDescription(prompt: string): ParsedDescription {
 		},
 		optionalDrinks: optionalDrinks || (optionalClubbing && !requestsClubbing),
 		excluded: excludedTerms(text),
-		referenceNames: extractReferenceNames(text),
+		referenceNames: extractReferenceNames(text, locationLabel),
 	};
 }
 

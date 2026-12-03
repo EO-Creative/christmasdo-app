@@ -2,7 +2,7 @@
  * Ranks venue candidates by how well they fit the intent's keywords and example venues, and excludes the
  * example venues themselves. Works on raw Geoapify properties (names + OSM tags in datasource.raw).
  */
-import type { SearchIntent } from "../../shared/search-intent.ts";
+import { knownReferenceVenue, type SearchIntent } from "../../shared/search-intent.ts";
 import { cuisineCategoriesFromTag, placeHasKeyword } from "../../shared/venue-taxonomy.ts";
 import { venueNameMatches } from "./reference-venues.ts";
 import { isRecord } from "./validation.ts";
@@ -20,12 +20,20 @@ function placeParts(properties: unknown) {
 	return { name, categories, raw, placeId };
 }
 
-/** True for a place that is one of the user's example venues (by Geoapify id, or by name, e.g. every Flight Club). */
+/**
+ * True for a place that is one of the user's example venues: the matched place itself (Geoapify id), or by
+ * name only when the name is known to be a real venue — matched nearby, or a well-known chain (every Flight
+ * Club). An unidentified name ("like The Crown") never excludes anything.
+ */
 export function isReferencePlace(properties: unknown, intent: Pick<SearchIntent, "referenceVenues">): boolean {
 	const references = intent.referenceVenues ?? [];
 	if (!references.length) return false;
 	const { name, placeId } = placeParts(properties);
-	return references.some((reference) => (reference.placeId && reference.placeId === placeId) || (name && venueNameMatches(name, reference.name)));
+	return references.some((reference) => {
+		if (reference.placeId && reference.placeId === placeId) return true;
+		const nameIsAVenue = reference.source === "nearby" || (reference.source === "knowledge" && knownReferenceVenue(reference.name) !== undefined);
+		return nameIsAVenue && Boolean(name) && venueNameMatches(name, reference.name);
+	});
 }
 
 /** Higher is a better match. 0 when the intent has no keywords or example venues. */

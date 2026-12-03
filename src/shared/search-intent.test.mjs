@@ -166,6 +166,14 @@ test("extracts example venues from 'like X' phrasing without mistaking ordinary 
 		["It feels like Christmas", []],
 		["Something like that", []],
 		["No Flight Club this year, Italian instead", []],
+		["Somewhere like The Crown and Anchor", ["The Crown and Anchor"]],
+		["Somewhere like The Club", []],
+		["Somewhere like Leeds", []],
+		["places like Shoreditch or Soho", []],
+		["something like Christmas dinner", []],
+		["something like Secret Santa then drinks", []],
+		["food like Nando's", ["Nando's"]],
+		["Like Dishoom and Italian food", ["Dishoom"]],
 	];
 	for (const [prompt, names] of cases) assert.deepEqual(extractReferenceNames(prompt), names, prompt);
 	assert.deepEqual(extractReferenceNames("Like Dishoom, like Hawksmoor, like Gaucho, like Tattu"), ["Dishoom", "Hawksmoor", "Gaucho"]);
@@ -208,4 +216,9 @@ test("finalizeIntent keeps intents valid when the client edits them", () => {
 	assert.equal(isSearchIntent(edited), true);
 	assert.deepEqual(Object.keys(finalizeIntent({ types: [], activityCategories: [], cuisineCategories: [], socialGames: false })).sort(),
 		["activityCategories", "cuisineCategories", "details", "limitations", "socialGames", "types"]);
+});
+test("parts of the search location are never treated as example venues", () => {
+	assert.deepEqual(extractReferenceNames("somewhere like Headingley", "Headingley, Leeds, West Yorkshire"), []);
+	assert.deepEqual(extractReferenceNames("somewhere like Headingley"), ["Headingley"]);
+	assert.deepEqual(extractReferenceNames("somewhere like The Alchemist", "Leeds, West Yorkshire"), ["The Alchemist"]);
 });

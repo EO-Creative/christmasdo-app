@@ -255,18 +255,21 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 		});
 	};
 
-	const interpretDescription = async (text: string, place?: { lat: number; lon: number }) => {
+	const interpretDescription = async (text: string, place?: { lat: number; lon: number; label?: string }, force = false) => {
 		if (!text) return { intent: parseSearchIntent(""), source: "rules" as const };
 		const locationKey = place ? `${place.lat},${place.lon}` : undefined;
-		// Example venues ("like Flight Club") are looked up near the location, so a new location re-interprets them.
-		if (interpreted?.prompt === text && (interpreted.edited || !interpreted.intent.referenceVenues?.length ||
-			!locationKey || interpreted.locationKey === locationKey)) return interpreted;
+		// Edited chips and a shared search's saved filters are used as they are. Otherwise example venues
+		// ("like Flight Club") are looked up near the location, so a new location re-interprets them.
+		if (!force && interpreted?.prompt === text && (interpreted.edited || interpreted.source === "saved" ||
+			!interpreted.intent.referenceVenues?.length || !locationKey || interpreted.locationKey === locationKey)) return interpreted;
 		setInterpreting(true);
 		try {
 			const data = await requestJson<{ intent: SearchIntent; source: "ai" | "rules" }>("/api/interpret", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify(place ? { prompt: text, location: { lat: place.lat, lon: place.lon } } : { prompt: text }),
+				body: JSON.stringify(place
+					? { prompt: text, location: { lat: place.lat, lon: place.lon, ...(place.label ? { label: place.label.slice(0, 200) } : {}) } }
+					: { prompt: text }),
 			}).catch(() => ({ intent: parseSearchIntent(text), source: "rules" as const }));
 			if (promptRef.current.trim() !== text) throw new Error("Your description changed; please search again.");
 			setInterpreted({ prompt: text, ...data, locationKey });
@@ -278,8 +281,12 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 
 	const interpretForReview = async () => {
 		setError("");
+		const text = prompt.trim();
+		const keptFilters = interpreted?.prompt === text && (interpreted.edited || interpreted.source === "saved");
+		// Asking again replaces edited or saved filters with a fresh interpretation.
+		if (keptFilters && !window.confirm("Interpret the description again? This replaces the filters shown below.")) return;
 		try {
-			const data = await interpretDescription(prompt.trim(), selectedLocation);
+			const data = await interpretDescription(text, selectedLocation, true);
 			setTypes(Object.fromEntries(venueTypes.map((type) => [type, data.intent.types.includes(type)])) as typeof types);
 			setTypesEdited(false);
 		} catch (caughtError) {
@@ -343,7 +350,7 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 			}
 			const centre = searchAnchor ?? { lat, lon };
 			// Example venues ("like Flight Club") are looked up around the search centre.
-			const interpretation = await interpretDescription(submittedPrompt, { lat: centre.lat, lon: centre.lon });
+			const interpretation = await interpretDescription(submittedPrompt, { lat: centre.lat, lon: centre.lon, label: place.label });
 			const selectedTypes = request.types ?? (typesEdited || !submittedPrompt
 				? venueTypes.filter((type) => types[type]) : interpretation.intent.types);
 			if (selectedTypes.length === 0) throw new Error("Choose at least one venue type to search.");
@@ -790,7 +797,7 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 							<button type="button" className="refresh-button" disabled={!prompt.trim() || interpreting || loading} onClick={interpretForReview}>{interpreting ? "Interpreting…" : "Interpret description"}</button>
 							<div className="search-interpretation" id="prompt-interpretation">
 								{prompt.trim() ? (
-									<IntentPanel intent={promptIntent} status={interpretationStatus} onChange={editIntent} />
+									<IntentPanel intent={promptIntent} prompt={prompt} status={interpretationStatus} onChange={editIntent} />
 								) : <p>Describe your plans or choose categories below. You can review suggestions before searching.</p>}
 							</div>
 						</div>

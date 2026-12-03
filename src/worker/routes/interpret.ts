@@ -1,14 +1,14 @@
 /**
  * Description interpretation (Workers AI with a daily cap). Mounted at /api/interpret.
- * Body: { prompt, location?: { lat, lon } }. With a location, example venues ("somewhere like X") are
+ * Body: { prompt, location?: { lat, lon, label? } }. With a location, example venues ("somewhere like X") are
  * looked up near it so results can be ranked by similarity and exclude the venue itself.
  */
 import { Hono } from "hono";
 import type { AppEnv } from "../types.ts";
 import { AI_DAILY_LIMIT, inferSearchIntent, type InferenceAi, type InferenceOptions } from "../inference.ts";
 import { geoapifyKey } from "../lib/geoapify.ts";
-import { findNearbyReferences } from "../lib/reference-venues.ts";
-import { isLatitude, isLongitude, isRecord } from "../lib/validation.ts";
+import { findNearbyReferencesCached } from "../lib/reference-venues.ts";
+import { hasControlCharacters, isLatitude, isLongitude, isRecord } from "../lib/validation.ts";
 
 export const interpretRoutes = new Hono<AppEnv>();
 
@@ -20,14 +20,17 @@ interpretRoutes.post("/", async (c) => {
 	}
 	const unknownKey = Object.keys(body).find((key) => key !== "prompt" && key !== "location");
 	if (unknownKey) return c.json({ error: `Unknown field: ${unknownKey.slice(0, 40)}.` }, 400);
-	let location: { lat: number; lon: number } | undefined;
+	let location: { lat: number; lon: number; label?: string } | undefined;
 	if (body.location !== undefined && body.location !== null) {
 		const value = body.location;
-		if (!isRecord(value) || Object.keys(value).some((key) => key !== "lat" && key !== "lon") ||
+		if (!isRecord(value) || Object.keys(value).some((key) => key !== "lat" && key !== "lon" && key !== "label") ||
 			!isLatitude(value.lat) || !isLongitude(value.lon)) {
 			return c.json({ error: "The selected location has invalid coordinates." }, 400);
 		}
-		location = { lat: value.lat, lon: value.lon };
+		if (value.label !== undefined && (typeof value.label !== "string" || value.label.length > 200 || hasControlCharacters(value.label))) {
+			return c.json({ error: "The selected location name is invalid." }, 400);
+		}
+		location = { lat: value.lat, lon: value.lon, ...(typeof value.label === "string" ? { label: value.label } : {}) };
 	}
 	const prompt = body.prompt.trim();
 	let ai: InferenceAi | undefined;
@@ -42,9 +45,13 @@ interpretRoutes.post("/", async (c) => {
 		}
 	}
 	const apiKey = geoapifyKey(c.env);
-	const options: InferenceOptions = location && apiKey
-		? { resolveNearby: (names) => findNearbyReferences(names, { apiKey, latitude: location.lat, longitude: location.lon }) }
-		: {};
+	// Lookups are cached and capped per day in D1 (without D1 none are made).
+	const options: InferenceOptions = {
+		locationLabel: location?.label,
+		...(location && apiKey ? {
+			resolveNearby: (names: string[]) => findNearbyReferencesCached(c.env.DB, names, { apiKey, latitude: location.lat, longitude: location.lon }),
+		} : {}),
+	};
 	c.header("Cache-Control", "no-store");
 	return c.json(await inferSearchIntent(prompt, ai, options));
 });

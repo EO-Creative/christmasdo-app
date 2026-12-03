@@ -317,3 +317,23 @@ export const knownVenues: readonly KnownVenue[] = Object.freeze([
 	{ name: "Slug & Lettuce", match: /\bslug\s*(?:&|and)\s*lettuce\b/i, description: "cocktail bar", categories: ["catering.bar"], keywords: ["cocktails", "bottomless_brunch"] },
 	{ name: "Wetherspoons", match: /\b(?:j\.?\s*d\.?\s*)?wetherspoons?\b|\bspoons\b/i, description: "pub", categories: ["catering.pub"], keywords: [] },
 ]);
+
+/**
+ * Towns, cities and well-known areas (UK-first), matched against a lower-cased, punctuation-free name.
+ * "Somewhere like Shoreditch" describes an area, so it is never looked up as an example venue.
+ */
+export const commonPlaceNames = new RegExp(`^(?:${[
+	"london", "manchester", "birmingham", "leeds", "liverpool", "glasgow", "edinburgh", "bristol", "sheffield", "newcastle",
+	"newcastle upon tyne", "nottingham", "leicester", "cardiff", "belfast", "brighton", "southampton", "portsmouth", "oxford",
+	"cambridge", "york", "bath", "coventry", "reading", "milton keynes", "aberdeen", "dundee", "swansea", "exeter", "norwich",
+	"bournemouth", "plymouth", "hull", "derby", "stoke", "sunderland", "wolverhampton", "preston", "bradford", "salford",
+	"chester", "durham", "lancaster", "leamington", "cheltenham", "gloucester", "ipswich", "luton", "northampton",
+	"peterborough", "watford", "wakefield", "harrogate", "huddersfield", "middlesbrough", "blackpool", "bolton", "stockport",
+	"dublin", "paris", "amsterdam", "berlin", "barcelona", "madrid", "rome", "new york", "las vegas", "vegas",
+	"shoreditch", "soho", "camden", "mayfair", "covent garden", "clerkenwell", "islington", "hackney", "dalston", "brixton",
+	"peckham", "clapham", "battersea", "canary wharf", "city of london", "southwark", "borough", "bermondsey", "kings cross",
+	"king s cross", "marylebone", "fitzrovia", "holborn", "westminster", "kensington", "chelsea", "notting hill", "greenwich",
+	"stratford", "hoxton", "whitechapel", "spitalfields", "waterloo", "bloomsbury", "leicester square", "piccadilly",
+	"piccadilly circus", "west end", "east end", "south bank", "northern quarter", "ancoats", "spinningfields", "deansgate",
+	"digbeth", "jewellery quarter", "the lanes", "city centre", "town centre", "the city", "town", "downtown", "the high street", "high street",
+].join("|")})(?:\\s+(?:area|centre|center|way))?$`);

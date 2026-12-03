@@ -4,7 +4,7 @@
  * three requests per name, a short timeout per request and an overall deadline.
  */
 import type { ReferenceVenue, VenueType } from "../../shared/search-intent.ts";
-import { MAX_REFERENCE_VENUES } from "../../shared/search-intent.ts";
+import { isReferenceVenue, MAX_REFERENCE_VENUES } from "../../shared/search-intent.ts";
 import { cuisineCategoriesFromTag, keywordsFromPlaceTags, taxonomyIdsForPlaceCategories } from "../../shared/venue-taxonomy.ts";
 import { isRecord } from "./validation.ts";
 
@@ -69,7 +69,7 @@ export function referenceFromPlace(name: string, properties: unknown): Reference
 
 async function getJson(url: string, signal: AbortSignal): Promise<unknown> {
 	const response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) });
-	if (!response.ok) return undefined;
+	if (!response.ok) throw new Error(`Place lookup failed (${response.status}).`);
 	return response.json();
 }
 
@@ -77,13 +77,14 @@ function features(data: unknown): unknown[] {
 	return isRecord(data) && Array.isArray(data.features) ? data.features : [];
 }
 
-async function findOne(name: string, lookup: ReferenceLookup, signal: AbortSignal): Promise<ReferenceVenue | undefined> {
+/** The venue, null when the provider answered and it is not there, or a thrown error (not cached). */
+async function findOne(name: string, lookup: ReferenceLookup, signal: AbortSignal): Promise<ReferenceVenue | null> {
 	const { apiKey, latitude, longitude } = lookup;
 	const circle = `circle:${longitude},${latitude},${REFERENCE_SEARCH_RADIUS_M}`;
 	const proximity = `proximity:${longitude},${latitude}`;
 	const places = await getJson(`https://api.geoapify.com/v2/places?${new URLSearchParams({
 		apiKey, categories: placeCategories, name, filter: circle, bias: proximity, limit: "5", lang: "en",
-	})}`, signal).catch(() => undefined);
+	})}`, signal);
 	for (const feature of features(places)) {
 		const venue = referenceFromPlace(name, isRecord(feature) ? feature.properties : undefined);
 		if (venue) return venue;
@@ -92,29 +93,133 @@ async function findOne(name: string, lookup: ReferenceLookup, signal: AbortSigna
 	// Fallback: free-text geocoding (finds names the Places filter misses), then the place's details.
 	const geocoded = await getJson(`https://api.geoapify.com/v1/geocode/search?${new URLSearchParams({
 		apiKey, text: name, filter: circle, bias: proximity, limit: "3", lang: "en",
-	})}`, signal).catch(() => undefined);
+	})}`, signal);
 	const match = features(geocoded).map((feature) => isRecord(feature) ? feature.properties : undefined)
 		.find((properties) => isRecord(properties) && typeof properties.name === "string" && typeof properties.place_id === "string" &&
 			venueNameMatches(properties.name, name));
-	if (!isRecord(match) || typeof match.place_id !== "string" || !/^[A-Za-z0-9_-]{1,200}$/.test(match.place_id)) return undefined;
+	if (!isRecord(match) || typeof match.place_id !== "string" || !/^[A-Za-z0-9_-]{1,200}$/.test(match.place_id)) return null;
 	const details = await getJson(`https://api.geoapify.com/v2/place-details?${new URLSearchParams({
 		apiKey, id: match.place_id, features: "details", lang: "en",
-	})}`, signal).catch(() => undefined);
+	})}`, signal);
 	for (const feature of features(details)) {
 		const venue = referenceFromPlace(name, isRecord(feature) ? feature.properties : undefined);
 		if (venue) return venue;
 	}
-	return undefined;
+	return null;
 }
 
-/** Looks up each name near the location. Never throws; unresolved names are undefined. */
-export async function findNearbyReferences(names: string[], lookup: ReferenceLookup): Promise<Array<ReferenceVenue | undefined>> {
+async function withDeadline<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> {
 	const controller = new AbortController();
 	const deadline = setTimeout(() => controller.abort(), OVERALL_DEADLINE_MS);
 	try {
-		return await Promise.all(names.slice(0, MAX_REFERENCE_VENUES).map((name) =>
-			findOne(name, lookup, controller.signal).catch(() => undefined)));
+		return await work(controller.signal);
 	} finally {
 		clearTimeout(deadline);
 	}
+}
+
+/** Looks up each name near the location, uncached and unmetered. Never throws; unresolved names are undefined. */
+export async function findNearbyReferences(names: string[], lookup: ReferenceLookup): Promise<Array<ReferenceVenue | undefined>> {
+	return withDeadline((signal) => Promise.all(names.slice(0, MAX_REFERENCE_VENUES).map((name) =>
+		findOne(name, lookup, signal).then((venue) => venue ?? undefined, () => undefined))));
+}
+
+// --- Cache and daily cap (D1) --------------------------------------------------------------------------
+
+/** Uncached name lookups per UTC day (each is up to three Geoapify requests). */
+export const REFERENCE_LOOKUP_DAILY_LIMIT = 150;
+export const REFERENCE_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** "Not found" is remembered for less time: the place data may gain it. */
+export const REFERENCE_NOT_FOUND_TTL_MS = 2 * 24 * 60 * 60 * 1000;
+export const REFERENCE_CACHE_MAX_ENTRIES = 2000;
+/** ~5.5 km grid cells: nearby searches share cached lookups. */
+const CELL_DEGREES = 0.05;
+
+export function referenceCacheKey(name: string, latitude: number, longitude: number): string {
+	return `v1:${Math.round(latitude / CELL_DEGREES)}:${Math.round(longitude / CELL_DEGREES)}:${normaliseVenueName(name).slice(0, 120)}`;
+}
+
+function cachedVenue(name: string, json: unknown): ReferenceVenue | null | undefined {
+	if (typeof json !== "string") return undefined;
+	try {
+		const parsed: unknown = JSON.parse(json);
+		if (parsed === null) return null;
+		if (!isRecord(parsed)) return undefined;
+		const venue = { ...parsed, name };
+		return isReferenceVenue(venue) && venue.source === "nearby" ? venue : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Cached, metered lookups: results (including "not found") are cached per name and ~5 km cell for days,
+ * and uncached lookups stop for the day at REFERENCE_LOOKUP_DAILY_LIMIT. Without D1 nothing is looked up.
+ * Never throws; unresolved names are undefined (the caller falls back to curated or model knowledge).
+ */
+export async function findNearbyReferencesCached(
+	db: D1Database | undefined,
+	names: string[],
+	lookup: ReferenceLookup,
+): Promise<Array<ReferenceVenue | undefined>> {
+	const wanted = names.slice(0, MAX_REFERENCE_VENUES);
+	if (!db || !wanted.length) return wanted.map(() => undefined);
+	const now = Date.now();
+	const keys = wanted.map((name) => referenceCacheKey(name, lookup.latitude, lookup.longitude));
+	const results: Array<ReferenceVenue | null | undefined> = wanted.map(() => undefined);
+	const misses: number[] = [];
+	for (const [index, key] of keys.entries()) {
+		try {
+			const row = await db.prepare("SELECT result_json, expires_at FROM reference_venue_cache WHERE cache_key = ?")
+				.bind(key).first<{ result_json: unknown; expires_at: unknown }>();
+			const cached = row && typeof row.expires_at === "number" && row.expires_at > now ? cachedVenue(wanted[index], row.result_json) : undefined;
+			if (cached !== undefined) results[index] = cached;
+			else misses.push(index);
+		} catch {
+			misses.push(index);
+		}
+	}
+
+	const allowed: number[] = [];
+	const day = new Date(now).toISOString().slice(0, 10);
+	for (const index of misses) {
+		try {
+			const allowance = await db.prepare(`INSERT INTO reference_lookup_usage (day, lookups) VALUES (?, 1)
+				ON CONFLICT(day) DO UPDATE SET lookups = lookups + 1 WHERE lookups < ? RETURNING lookups`)
+				.bind(day, REFERENCE_LOOKUP_DAILY_LIMIT).first();
+			if (allowance) allowed.push(index);
+		} catch {
+			// Without the counter, do not make unbounded lookups.
+		}
+	}
+
+	if (allowed.length) {
+		const found = await withDeadline((signal) => Promise.all(allowed.map((index) =>
+			findOne(wanted[index], lookup, signal).catch(() => undefined))));
+		const writes: D1PreparedStatement[] = [];
+		for (const [position, index] of allowed.entries()) {
+			const venue = found[position];
+			results[index] = venue;
+			if (venue === undefined) continue; // provider error: try again next time
+			// The name is not stored: the cache key holds it, and the caller's spelling is used on read.
+			const json = venue ? JSON.stringify({ ...venue, name: undefined }) : "null";
+			if (json.length > 2048) continue;
+			writes.push(db.prepare(`INSERT INTO reference_venue_cache (cache_key, result_json, expires_at) VALUES (?, ?, ?)
+				ON CONFLICT(cache_key) DO UPDATE SET result_json = excluded.result_json, expires_at = excluded.expires_at`)
+				.bind(keys[index], json, now + (venue ? REFERENCE_CACHE_TTL_MS : REFERENCE_NOT_FOUND_TTL_MS)));
+		}
+		if (writes.length) {
+			try {
+				await db.batch([
+					db.prepare("DELETE FROM reference_venue_cache WHERE expires_at <= ?").bind(now),
+					...writes,
+					db.prepare("DELETE FROM reference_venue_cache WHERE cache_key IN (SELECT cache_key FROM reference_venue_cache ORDER BY expires_at DESC, cache_key ASC LIMIT -1 OFFSET ?)")
+						.bind(REFERENCE_CACHE_MAX_ENTRIES),
+				]);
+			} catch {
+				// Cache writes are best effort.
+			}
+		}
+	}
+	return results.map((venue) => venue ?? undefined);
 }

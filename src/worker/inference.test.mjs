@@ -18,7 +18,12 @@ test("makes one structured-output call with the description only in the user mes
 	assert.equal(ai.calls.length, 1);
 	const { name, input } = ai.calls[0];
 	assert.equal(name, INFERENCE_MODEL);
+	assert.deepEqual(Object.keys(input.response_format).sort(), ["json_schema", "type"]);
 	assert.equal(input.response_format.type, "json_schema");
+	assert.equal(input.response_format.json_schema.name, "search_intent");
+	assert.equal(input.response_format.json_schema.strict, true);
+	assert.equal(input.response_format.json_schema.schema.type, "object");
+	assert.ok(input.response_format.json_schema.schema.required.includes("referenceVenues"));
 	assert.ok(!input.messages[0].content.includes(prompt));
 	assert.ok(input.messages[1].content.includes(prompt));
 	assert.equal(result.source, "ai");
@@ -153,4 +158,29 @@ test("without AI or a location the result equals the phrase rules", async () => 
 	for (const prompt of ["", "Something like Flight Club then Italian", "similar to Dishoom with cocktails", "No bowling, rooftop bar with live music"]) {
 		assert.deepEqual(await inferSearchIntent(prompt), { intent: parseSearchIntent(prompt), source: "rules" }, prompt);
 	}
+});
+
+test("model failures are logged without the description", async (t) => {
+	const warn = t.mock.method(console, "warn", () => {});
+	const prompt = "Secret plans for Jo's leaving do";
+	await inferSearchIntent(prompt, { run: async () => { throw new Error("upstream 400"); } });
+	await inferSearchIntent(prompt, { run: async () => ({ response: "nonsense" }) });
+	assert.equal(warn.mock.callCount(), 2);
+	for (const call of warn.mock.calls) assert.ok(!call.arguments.join(" ").includes("Jo"));
+	assert.match(warn.mock.calls[0].arguments[0], /upstream 400/);
+});
+
+test("model venue names must match whole words of the description and be at least three characters", () => {
+	const answer = (names) => ({ response: { ...empty, referenceVenues: names.map((name) => ({ name, categories: [], keywords: [] })) } });
+	const reading = parseModelReading(answer(["ish", "Di", "Dishoom", "Dish"]), "Somewhere like Dishoom");
+	assert.deepEqual(reading.referenceVenues.map(({ name }) => name), ["Dishoom"]);
+});
+
+test("when the model answers, phrase-rule names it did not list are dropped (curated venues are kept)", async () => {
+	const result = await inferSearchIntent("Somewhere like The Alchemist or Flight Club", model({ types: ["drinks"] }));
+	assert.deepEqual(result.intent.referenceVenues.map(({ name }) => name), ["Flight Club"]);
+	const located = await inferSearchIntent("Somewhere like Headingley", model({
+		referenceVenues: [{ name: "Headingley", categories: ["catering.pub"], keywords: [] }],
+	}), { locationLabel: "Headingley, Leeds" });
+	assert.equal(located.intent.referenceVenues, undefined);
 });

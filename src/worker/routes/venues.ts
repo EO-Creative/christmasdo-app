@@ -123,7 +123,9 @@ venueRoutes.get("/", async (c) => {
 		const results = Object.fromEntries(categoryResults.map(([type, elements]) => [type, elements])) as Record<VenueType, NormalizedVenue[]>;
 		for (const type of venueTypes) results[type] ??= [];
 		if (intent.socialGames && types.includes("activities")) {
-			const drinksFeatures = categoryResults.find(([type]) => type === "drinks")?.[2];
+			// Game bars come from every bar category: reuse the Drinks fetch only when it was not narrowed.
+			const drinksNarrowed = Boolean(intent.drinkCategories?.length);
+			const drinksFeatures = drinksNarrowed ? undefined : categoryResults.find(([type]) => type === "drinks")?.[2];
 			const barFeatures = drinksFeatures ?? await fetchPlaces(categoriesByType.drinks);
 			const activityScores = categoryResults.find(([type]) => type === "activities")?.[3];
 			const gameBars = barFeatures

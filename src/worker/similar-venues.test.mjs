@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import app from "./index.ts";
 import { isSearchIntent, parseSearchIntent } from "../shared/search-intent.ts";
-import { findNearbyReferences, referenceFromPlace, venueNameMatches } from "./lib/reference-venues.ts";
+import {
+	findNearbyReferences, findNearbyReferencesCached, referenceFromPlace, REFERENCE_LOOKUP_DAILY_LIMIT, venueNameMatches,
+} from "./lib/reference-venues.ts";
 import { validateSnapshot } from "./lib/search-snapshot.ts";
 import { isReferencePlace, similarityScore } from "./lib/venue-ranking.ts";
 import { AI_DAILY_LIMIT } from "./inference.ts";
@@ -94,8 +96,8 @@ test("nearby lookup never throws on provider failures", async () => {
 test("interpretation resolves 'like X' near the location and validates the request", async () => {
 	await withFetch((url) => Response.json({ features: url.pathname === "/v2/places" ? [flightClub] : [] }), async () => {
 		const response = await app.request("/api/interpret", {
-			method: "POST", headers: json, body: JSON.stringify({ prompt: "Somewhere like Flight Club", location: london }),
-		}, { GEOAPIFY_API_KEY: "k" });
+			method: "POST", headers: json, body: JSON.stringify({ prompt: "Somewhere like Flight Club", location: { ...london, label: "London, England" } }),
+		}, { GEOAPIFY_API_KEY: "k", DB: createTestD1() });
 		assert.equal(response.status, 200);
 		assert.equal(response.headers.get("Cache-Control"), "no-store");
 		const { intent, source } = await response.json();
@@ -107,7 +109,8 @@ test("interpretation resolves 'like X' near the location and validates the reque
 	});
 	for (const body of [
 		{ prompt: "x", location: { lat: 91, lon: 0 } }, { prompt: "x", location: { lat: "51", lon: 0 } },
-		{ prompt: "x", location: { lat: 51, lon: 0, label: "extra" } }, { prompt: "x", extra: true },
+		{ prompt: "x", location: { lat: 51, lon: 0, extra: "x" } }, { prompt: "x", location: { lat: 51, lon: 0, label: 5 } },
+		{ prompt: "x", location: { lat: 51, lon: 0, label: "x".repeat(201) } }, { prompt: "x", extra: true },
 	]) {
 		const response = await app.request("/api/interpret", { method: "POST", headers: json, body: JSON.stringify(body) }, {});
 		assert.equal(response.status, 400, JSON.stringify(body));
@@ -210,4 +213,78 @@ test("shared snapshots saved with the old intent shape still validate, and new i
 		{ ...current, types: ["activities", "food"], drinkCategories: ["catering.bar"] },
 		{ ...current, unknown: [] },
 	]) assert.equal(validateSnapshot({ ...base, intent }), undefined, JSON.stringify(intent).slice(0, 120));
+});
+
+test("nearby lookups are cached per name and area, including 'not found', but not provider errors", async () => {
+	const DB = createTestD1();
+	const lookup = { apiKey: "k", latitude: london.lat, longitude: london.lon };
+	let failing = false;
+	await withFetch((url) => {
+		if (failing) return new Response("busy", { status: 503 });
+		return Response.json({ features: url.pathname === "/v2/places" && url.searchParams.get("name") === "Flight Club" ? [flightClub] : [] });
+	}, async (urls) => {
+		const first = await findNearbyReferencesCached(DB, ["Flight Club", "Nowhere Bar"], lookup);
+		assert.equal(first[0].placeId, "51fc");
+		assert.equal(first[1], undefined);
+		const calls = urls.length;
+		// Same names a few hundred metres away: served from the cache, no provider calls.
+		const second = await findNearbyReferencesCached(DB, ["flight club", "Nowhere Bar"], { ...lookup, latitude: lookup.latitude + 0.004 });
+		assert.equal(urls.length, calls);
+		assert.equal(second[0].name, "flight club");
+		assert.equal(second[0].placeId, "51fc");
+		assert.equal(second[1], undefined);
+		assert.equal(DB.sqlite.prepare("SELECT count(*) AS n FROM reference_venue_cache").get().n, 2);
+		assert.equal(DB.sqlite.prepare("SELECT lookups FROM reference_lookup_usage").get().lookups, 2);
+
+		failing = true;
+		assert.deepEqual(await findNearbyReferencesCached(DB, ["Broken Bar"], lookup), [undefined]);
+		assert.equal(DB.sqlite.prepare("SELECT count(*) AS n FROM reference_venue_cache").get().n, 2, "errors are not cached");
+	});
+});
+
+test("nearby lookups stop at the daily cap and are never made without D1", async () => {
+	const DB = createTestD1();
+	DB.sqlite.prepare("INSERT INTO reference_lookup_usage (day, lookups) VALUES (?, ?)").run(new Date().toISOString().slice(0, 10), REFERENCE_LOOKUP_DAILY_LIMIT);
+	await withFetch(() => Response.json({ features: [flightClub] }), async (urls) => {
+		assert.deepEqual(await findNearbyReferencesCached(DB, ["Flight Club"], { apiKey: "k", latitude: 0, longitude: 0 }), [undefined]);
+		assert.deepEqual(await findNearbyReferencesCached(undefined, ["Flight Club"], { apiKey: "k", latitude: 0, longitude: 0 }), [undefined]);
+		assert.equal(urls.length, 0);
+		// Capped: the interpretation still describes Flight Club from the curated list.
+		const response = await app.request("/api/interpret", {
+			method: "POST", headers: json, body: JSON.stringify({ prompt: "Somewhere like Flight Club", location: london }),
+		}, { GEOAPIFY_API_KEY: "k", DB });
+		const { intent } = await response.json();
+		assert.equal(intent.referenceVenues[0].source, "knowledge");
+		assert.equal(urls.length, 0);
+	});
+});
+
+test("only real venues are excluded by name; unidentified names never exclude anything", () => {
+	const crown = { name: "The Crown", source: "unknown", types: [], categories: [], keywords: [] };
+	assert.equal(isReferencePlace({ name: "The Crown Inn" }, { referenceVenues: [crown] }), false);
+	const modelOnly = { name: "Sing Sing Shack", source: "knowledge", types: ["drinks"], categories: ["catering.bar"], keywords: [] };
+	assert.equal(isReferencePlace({ name: "Sing Sing Shack" }, { referenceVenues: [modelOnly] }), false);
+	const chain = { name: "Flight Club", source: "knowledge", types: ["activities"], categories: [], keywords: ["darts"] };
+	assert.equal(isReferencePlace({ name: "Flight Club Shoreditch" }, { referenceVenues: [chain] }), true);
+	const nearby = { ...crown, source: "nearby", placeId: "c1" };
+	assert.equal(isReferencePlace({ name: "The Crown", place_id: "other" }, { referenceVenues: [nearby] }), true);
+	assert.equal(isReferencePlace({ name: "Elsewhere", place_id: "c1" }, { referenceVenues: [nearby] }), true);
+});
+
+test("social-game bars come from every bar category even when Drinks is narrowed", async () => {
+	const intent = parseSearchIntent("Darts and then a nightclub");
+	assert.deepEqual(intent.drinkCategories, ["adult.nightclub"]);
+	const queried = [];
+	await withFetch((url) => {
+		queried.push(url.searchParams.get("categories"));
+		return Response.json({ features: url.searchParams.get("categories").includes("catering.pub")
+			? [place({ place_id: "dp", name: "Darts Pub", categories: ["catering.pub"], datasource: { raw: { sport: "darts" } } })] : [] });
+	}, async () => {
+		const params = new URLSearchParams({ lat: "51.5", lon: "-0.13", types: "activities,drinks", groupSize: "10", radiusKm: "5", intent: JSON.stringify(intent) });
+		const { results } = await (await app.request(`/api/venues?${params}`, {}, { GEOAPIFY_API_KEY: "k" })).json();
+		assert.deepEqual(results.activities.map((venue) => venue.tags.name), ["Darts Pub"]);
+		assert.deepEqual(results.drinks, []);
+	});
+	assert.ok(queried.includes("adult.nightclub"));
+	assert.ok(queried.includes("catering.bar,catering.biergarten,catering.pub,adult.nightclub"));
 });

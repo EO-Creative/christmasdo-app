@@ -32,3 +32,22 @@ test("removing an example venue removes what only it contributed", () => {
 	assert.equal(isSearchIntent(neither), true);
 	assert.equal(removeSocialGames(intent).socialGames, false);
 });
+
+test("removing an example venue keeps what the description asks for in its own words", () => {
+	const prompt = "Somewhere like Flight Club with darts, bowling and cocktails";
+	const kept = removeReference(parseSearchIntent(prompt), "Flight Club", prompt);
+	assert.equal(kept.socialGames, true, "darts were asked for directly");
+	assert.ok(kept.activityCategories.includes("entertainment.bowling_alley"));
+	assert.ok(kept.keywords.includes("darts") && kept.keywords.includes("cocktails"));
+
+	const onlyReference = "Somewhere like Flight Club";
+	const cleared = removeReference(parseSearchIntent(onlyReference), "Flight Club", onlyReference);
+	assert.equal(cleared.socialGames, false);
+	assert.deepEqual(cleared.activityCategories, [], "the social-game fallback activities go with it");
+	assert.equal(cleared.keywords, undefined);
+	assert.equal(isSearchIntent(cleared), true);
+
+	const bowling = "Darts and bowling";
+	const off = removeSocialGames(parseSearchIntent(bowling), bowling);
+	assert.deepEqual(off.activityCategories, ["entertainment.bowling_alley"]);
+});

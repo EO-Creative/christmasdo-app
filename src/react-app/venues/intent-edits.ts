@@ -1,5 +1,8 @@
 /** Pure edits of a search intent from the interpretation panel; every result is re-validated by finalizeIntent. */
-import { finalizeIntent, type IntentDraft, type SearchIntent } from "../../shared/search-intent.ts";
+import {
+	directlyRequested, finalizeIntent, socialGameAlternatives, socialGamesRequested, withoutReferenceName,
+	type IntentDraft, type SearchIntent,
+} from "../../shared/search-intent.ts";
 import { taxonomyCategory, vibeKeyword } from "../../shared/venue-taxonomy.ts";
 
 function draftOf(intent: SearchIntent): IntentDraft {
@@ -50,25 +53,38 @@ export function addKeyword(intent: SearchIntent, id: string): SearchIntent {
 	return finalizeIntent({ ...draft, keywords: [...(draft.keywords ?? []), id] });
 }
 
-export function removeSocialGames(intent: SearchIntent): SearchIntent {
-	return finalizeIntent({ ...draftOf(intent), socialGames: false });
+/**
+ * Turns social games off, with the fallback activities it added (bowling, mini-golf, arcades) unless the
+ * description names them itself.
+ */
+export function removeSocialGames(intent: SearchIntent, prompt = ""): SearchIntent {
+	const draft = draftOf(intent);
+	const fallbacks = socialGameAlternatives.filter((id) => !directlyRequested(prompt, id));
+	return finalizeIntent({ ...draft, socialGames: false, activityCategories: without(draft.activityCategories, fallbacks) });
 }
 
-/** Removes an example venue and the categories and keywords only it contributed. */
-export function removeReference(intent: SearchIntent, name: string): SearchIntent {
+/**
+ * Removes an example venue and what only it contributed. Categories, keywords and social games that the
+ * description asks for in its own words (not just by naming the venue) are kept.
+ */
+export function removeReference(intent: SearchIntent, name: string, prompt = ""): SearchIntent {
 	const references = intent.referenceVenues ?? [];
 	const removed = references.find((venue) => venue.name === name);
 	if (!removed) return intent;
 	const remaining = references.filter((venue) => venue !== removed);
+	const text = withoutReferenceName(prompt, removed.name);
 	const kept = new Set(remaining.flatMap((venue) => [...venue.categories, ...venue.keywords]));
-	const exclusive = [...removed.categories, ...removed.keywords].filter((id) => !kept.has(id));
+	const exclusive = [...removed.categories, ...removed.keywords].filter((id) => !kept.has(id) && !directlyRequested(text, id));
 	const draft = draftOf(intent);
 	const keywords = without(draft.keywords, exclusive);
-	const socialGamesFromReference = removed.keywords.some((id) => vibeKeyword(id)?.socialGame);
+	const socialFromReference = removed.keywords.some((id) => vibeKeyword(id)?.socialGame);
+	const socialGames = draft.socialGames && (!socialFromReference || socialGamesRequested(text) ||
+		remaining.some((venue) => venue.keywords.some((id) => vibeKeyword(id)?.socialGame)));
+	const fallbacks = draft.socialGames && !socialGames ? socialGameAlternatives.filter((id) => !directlyRequested(text, id)) : [];
 	return finalizeIntent({
 		...draft,
-		socialGames: draft.socialGames && (!socialGamesFromReference || keywords.some((id) => vibeKeyword(id)?.socialGame)),
-		activityCategories: without(draft.activityCategories, exclusive),
+		socialGames,
+		activityCategories: without(draft.activityCategories, [...exclusive, ...fallbacks]),
 		cuisineCategories: without(draft.cuisineCategories, exclusive),
 		drinkCategories: without(draft.drinkCategories, exclusive),
 		keywords,
