@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useAuth } from "../auth/auth-context";
 import { Link } from "../components/Link";
 import { ApiRequestError, errorMessage, requestJson } from "../lib/api";
-import { consumeAdminHash, getAdminToken, getBrowserId, rememberParty } from "../lib/storage";
+import { consumeAdminHash, getAdminToken, getBrowserId, rememberAccountParty, rememberParty } from "../lib/storage";
 import { partyTabHref } from "./links";
 import { PartyContext, type PartyApiInit, type PartyContextValue } from "./party-context";
 import type { PartyResponse } from "./types";
@@ -47,6 +47,8 @@ export function PartyProvider({ partyId, children }: { partyId: string; children
 			}
 			setState({ status: "ready", data });
 			rememberParty({ id: data.party.id, name: data.party.name, eventDate: data.party.eventDate });
+			// After signing out this browser forgets account-linked places; remember to suggest signing in.
+			if (data.me?.hasAccount) rememberAccountParty(data.party.id);
 		} catch (error) {
 			// Keep showing loaded data if a background refresh fails.
 			setState((current) => current.status === "ready" ? current : {
@@ -85,6 +87,7 @@ export function PartyProvider({ partyId, children }: { partyId: string; children
 		me: state.data.me,
 		isAdmin: state.data.isAdmin,
 		organiserSecured: state.data.organiserSecured,
+		browserMember: state.data.browserMember ?? null,
 		browserId,
 		api,
 		refresh,

@@ -80,7 +80,9 @@ Cloudflare serves `index.html` for unknown navigation paths (`not_found_handling
   "Yes, that's me" (only for a link opened in the browser that requested it — `__Host-cd_login` nonce —
   while that browser still owns the row). Verify never adds `member_devices` rows. Unlinking/re-opening a
   member revokes pending links (`magic_links.member_id = NULL`); sign-out detaches this browser from the
-  account's memberships. `hasAccount` is returned for `me` and, for every member, to the organiser only.
+  account's memberships. `hasAccount` is returned for `me` and, for every member, to the organiser only. `browserMember` (GET party, caller only)
+  is this browser's own place when it differs from the signed-in account's; the client blocks the party
+  until the person chooses (party/IdentityBanners.tsx).
 - **CSRF**: every non-GET `/api/*` request with an `Origin` header must come from this origin or
   https://christmasdo.app, a `Sec-Fetch-Site` header must be `same-origin`/`none`, and any body must be
   `Content-Type: application/json` (415 otherwise) — index.ts middleware. Tests that post bodies must set it.

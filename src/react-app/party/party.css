@@ -335,3 +335,34 @@
 .overview > .danger-zone {
 	margin-top: var(--space-7);
 }
+
+/* Identity banners (party/IdentityBanners.tsx) and the JoinPrompt sign-in hint */
+
+.identity-banner {
+	margin-top: var(--space-5);
+	border-top: 4px solid var(--color-gold);
+}
+
+.identity-banner h2 {
+	font-size: var(--text-xl);
+}
+
+.identity-banner p {
+	margin: var(--space-3) 0 var(--space-4);
+}
+
+.identity-link {
+	margin: var(--space-4) 0 0;
+}
+
+.identity-link-detail {
+	color: var(--color-text-muted);
+}
+
+.identity-link-error:empty {
+	display: none;
+}
+
+.join-account-hint {
+	margin: 0 0 var(--space-4);
+}

@@ -18,6 +18,8 @@ export interface PartyContextValue {
 	isAdmin: boolean;
 	/** True once an organiser account runs the party (organiser links no longer apply). */
 	organiserSecured: boolean;
+	/** Signed in only: the place this browser joined as, when it differs from the account's `me`. */
+	browserMember: PartyMember | null;
 	/** This browser's id (sent as X-Browser-Id; also the shortlist voter id). */
 	browserId: string;
 	/**

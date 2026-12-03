@@ -3,6 +3,8 @@ import { Link } from "../components/Link";
 import { countdownLabel, daysUntil, formatShortDate } from "../lib/format";
 import { useDocumentTitle, useNow } from "../lib/hooks";
 import { navigate } from "../lib/router";
+import { IdentityMismatchBanner, LinkAccountBanner } from "./IdentityBanners";
+import { useIdentityMismatch } from "./identity";
 import { JoinPrompt } from "./JoinPrompt";
 import { PartyProvider } from "./PartyProvider";
 import { PartyTabsContext, usePartyContext } from "./party-context";
@@ -25,6 +27,7 @@ export function PartyPage({ partyId, tabId }: PartyPageProps) {
 
 function PartyLayout({ tabId }: { tabId: string }) {
 	const { party, me, isAdmin, members, tabHref } = usePartyContext();
+	const identityMismatch = useIdentityMismatch();
 	const now = useNow();
 	const activeTab = partyTabs.find((tab) => tab.id === tabId);
 	useDocumentTitle(`${party.name} · Christmas Do`);
@@ -53,7 +56,10 @@ function PartyLayout({ tabId }: { tabId: string }) {
 				</div>
 			</header>
 
-			{me ? (
+			{me && <LinkAccountBanner />}
+			{me && identityMismatch ? (
+				<IdentityMismatchBanner />
+			) : me ? (
 				<>
 					<nav className="tab-nav" aria-label="Party sections">
 						<ul>

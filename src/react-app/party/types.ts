@@ -33,6 +33,8 @@ export interface PartyResponse {
 	isAdmin: boolean;
 	/** True once an organiser account runs the party; false for legacy parties run by an organiser link. */
 	organiserSecured: boolean;
+	/** Signed in only: this browser's own place when it differs from the account's (`me`). */
+	browserMember?: PartyMember | null;
 }
 
 /** POST /api/parties (requires a signed-in organiser; no admin token is issued any more). */

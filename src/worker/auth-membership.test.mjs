@@ -6,8 +6,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import app from "./index.ts";
-import { MAX_LINKS_GLOBAL_PER_HOUR, MAX_LINKS_PER_EMAIL_PER_DAY, MAX_LINKS_PER_IP } from "./routes/auth.ts";
-import { rateLimitMailbox, rateLimitNetwork } from "./lib/auth.ts";
+import {
+	GLOBAL_LINKS_WARN_PER_HOUR, MAX_LINKS_PER_EMAIL, MAX_LINKS_PER_EMAIL_NETWORK, MAX_LINKS_PER_EMAIL_PER_DAY, MAX_LINKS_PER_IP,
+	MAX_LINKS_PER_NETWORK,
+} from "./routes/auth.ts";
+import { rateLimitAddress, rateLimitMailbox, rateLimitNetwork } from "./lib/auth.ts";
 import {
 	LOGIN_COOKIE, callApi as call, cookiePairFrom, fakeEmail, sessionCookieFrom, signIn,
 } from "./test-support/auth.mjs";
@@ -232,41 +235,104 @@ test("review 10: cross-site fetch metadata and non-JSON bodies are refused", asy
 	assert.equal((await app.request("/api/auth/sign-out", { method: "POST" }, { DB })).status, 200, "empty bodies need no Content-Type");
 });
 
-test("review 5: rate limits can't be dodged with +tags, Gmail dots or IPv6 addresses in one /64", async () => {
+test("review 5: rate limits can't be dodged with +tags, Gmail dots, IPv6 addresses in one /64 or a /24", async () => {
 	assert.equal(rateLimitMailbox("Vic.Tor+party@googlemail.com"), "victor@gmail.com");
 	assert.equal(rateLimitMailbox("first.last+x@example.com"), "first.last@example.com");
 	assert.equal(rateLimitNetwork("2001:db8:1:2::5"), rateLimitNetwork("2001:0db8:0001:0002:ffff::1"));
 	assert.notEqual(rateLimitNetwork("2001:db8:1:2::5"), rateLimitNetwork("2001:db8:1:3::5"));
-	assert.equal(rateLimitNetwork("203.0.113.9"), "203.0.113.9");
+	assert.equal(rateLimitNetwork("203.0.113.9"), "203.0.113.0/24");
+	assert.equal(rateLimitAddress("2001:0db8::0001"), rateLimitAddress("2001:db8:0:0:0:0:0:1"));
 
+	// One network, many spellings of one mailbox: five an hour.
 	const DB = createTestD1();
 	const codes = [];
 	for (let index = 0; index < 30; index++) {
 		const response = await requestLink(DB, { email: `vic.tor+${index}@gmail.com` }, undefined, { "CF-Connecting-IP": `2001:db8:1:2::${index.toString(16)}` });
 		codes.push(response.status);
 	}
-	assert.equal(codes.filter((status) => status === 202).length, 5, "five per mailbox per hour");
+	assert.equal(codes.filter((status) => status === 202).length, MAX_LINKS_PER_EMAIL_NETWORK, "five per mailbox per network per hour");
 
-	const DB2 = createTestD1();
-	const network = [];
-	for (let index = 0; index <= MAX_LINKS_PER_IP; index++) {
-		network.push((await requestLink(DB2, { email: `person${index}@example.com` }, undefined, { "CF-Connecting-IP": `2001:db8:9:9::${index.toString(16)}` })).status);
+	// Every address in a /64 (or a /24) shares the network budget.
+	for (const address of [(index) => `2001:db8:9:9::${index.toString(16)}`, (index) => `198.51.100.${index}`]) {
+		const DB2 = createTestD1();
+		const network = [];
+		for (let index = 0; index <= MAX_LINKS_PER_NETWORK; index++) {
+			network.push((await requestLink(DB2, { email: `person${index}@example.com` }, undefined, { "CF-Connecting-IP": address(index + 1) })).status);
+		}
+		assert.equal(network.filter((status) => status === 202).length, MAX_LINKS_PER_NETWORK);
+		assert.equal(network.at(-1), 429);
 	}
-	assert.equal(network.at(-1), 429, "the /64 shares one IP budget");
+	// A single address is limited sooner.
+	const DB3 = createTestD1();
+	const single = [];
+	for (let index = 0; index <= MAX_LINKS_PER_IP; index++) {
+		single.push((await requestLink(DB3, { email: `p${index}@example.com` }, undefined, { "CF-Connecting-IP": "203.0.113.9" })).status);
+	}
+	assert.equal(single.at(-1), 429);
 });
 
-test("review 5: a daily cap per mailbox and a global hourly cap", async () => {
+test("review 5 (re-review): an attacker's network can't lock a victim out; no global cap blocks everyone", async () => {
+	const DB = createTestD1();
+	const attacker = [];
+	for (let index = 0; index < 11; index++) {
+		attacker.push((await requestLink(DB, { email: `v.i.c.t.o.r+${index}@gmail.com` }, undefined, { "CF-Connecting-IP": "203.0.113.9" })).status);
+	}
+	assert.equal(attacker.filter((status) => status === 429).length, 11 - MAX_LINKS_PER_EMAIL_NETWORK);
+	const victim = await requestLink(DB, { email: "victor@gmail.com" }, undefined, { "CF-Connecting-IP": "198.51.100.1" });
+	assert.equal(victim.status, 202, "the real owner on their own network still gets a link");
+
+	// Many networks hammering the service: a warning, never a 503 for everyone else.
+	const DB2 = createTestD1();
+	const warnings = [];
+	const originalWarn = console.warn;
+	console.warn = (...args) => warnings.push(args.join(" "));
+	try {
+		for (let index = 0; index <= GLOBAL_LINKS_WARN_PER_HOUR; index++) {
+			await requestLink(DB2, { email: `x${index}@example.com` }, undefined, { "CF-Connecting-IP": `10.${Math.floor(index / 50)}.${index % 50}.1` });
+		}
+		const organiser = await requestLink(DB2, { email: "organiser@example.com" }, undefined, { "CF-Connecting-IP": "192.0.2.77" });
+		assert.equal(organiser.status, 202);
+	} finally {
+		console.warn = originalWarn;
+	}
+	assert.equal(warnings.length, 1);
+	assert.ok(!warnings[0].includes("@"));
+});
+
+test("review 5: per-mailbox hourly and daily caps from anywhere", async () => {
 	const DB = createTestD1();
 	const now = Date.now();
-	const hour = Math.floor(now / 3_600_000) * 3_600_000;
-	// Earlier hours today already used the daily allowance.
 	const { hashToken } = await import("./lib/party-auth.ts");
 	const mailbox = await hashToken("daily@example.com");
 	const day = Math.floor(now / 86_400_000) * 86_400_000;
 	DB.sqlite.prepare("INSERT INTO auth_rate_limits (key, window_start, count) VALUES (?, ?, ?)").run(`email-day:${mailbox}`, day, MAX_LINKS_PER_EMAIL_PER_DAY);
-	assert.equal((await requestLink(DB, { email: "daily@example.com" })).status, 429);
-	DB.sqlite.prepare("INSERT INTO auth_rate_limits (key, window_start, count) VALUES ('global', ?, ?)").run(hour, MAX_LINKS_GLOBAL_PER_HOUR);
-	const busy = await requestLink(DB, { email: "fresh@example.com" });
-	assert.equal(busy.status, 503);
-	assert.equal(busy.email, undefined, "nothing is sent");
+	assert.equal((await requestLink(DB, { email: "daily@example.com" }, undefined, { "CF-Connecting-IP": "192.0.2.1" })).status, 429);
+	const hour = Math.floor(now / 3_600_000) * 3_600_000;
+	const other = await hashToken("hourly@example.com");
+	DB.sqlite.prepare("INSERT INTO auth_rate_limits (key, window_start, count) VALUES (?, ?, ?)").run(`email:${other}`, hour, MAX_LINKS_PER_EMAIL);
+	assert.equal((await requestLink(DB, { email: "hourly@example.com" }, undefined, { "CF-Connecting-IP": "192.0.2.1" })).status, 429);
+});
+
+test("re-review 2: a signed-in account whose place differs from this browser's gets a browserMember hint", async () => {
+	const { DB, partyId, mallory, victor } = await setup();
+	const malloryCookie = await signIn(DB, "mallory@example.com");
+	await call(DB, "POST", `/api/parties/${partyId}/members/me/link-account`, { headers: { Cookie: malloryCookie }, browserId: malloryBrowser });
+	// Mallory's session ends up on Victor's browser (forwarded link / shared computer).
+	const view = await call(DB, "GET", `/api/parties/${partyId}`, { browserId: victorBrowser, headers: { Cookie: malloryCookie } });
+	assert.equal(view.data.me.id, mallory.id);
+	assert.deepEqual(view.data.browserMember, { id: victor.id, name: "Victor" });
+	assert.equal((await call(DB, "GET", `/api/parties/${partyId}`, { browserId: victorBrowser })).data.browserMember, null, "signed out: no hint");
+	assert.equal((await call(DB, "GET", `/api/parties/${partyId}`, { browserId: malloryBrowser, headers: { Cookie: malloryCookie } })).data.browserMember, null);
+});
+
+test("re-review 3: joining with the name of someone who has an account here asks them to sign in", async () => {
+	const { DB, partyId } = await setup();
+	const cookie = await signIn(DB, "victor@example.com");
+	await call(DB, "POST", `/api/parties/${partyId}/members/me/link-account`, { headers: { Cookie: cookie }, browserId: victorBrowser });
+	// Victor signs out on this browser (it forgets him), then tries to join again by name.
+	await post(DB, "/api/auth/sign-out", {}, { Cookie: cookie, "X-Browser-Id": victorBrowser });
+	const again = await call(DB, "POST", `/api/parties/${partyId}/members`, { browserId: victorBrowser, body: { name: "victor" } });
+	assert.equal(again.status, 409);
+	assert.match(again.data.error, /Victor is already in this party with an account\. If that’s you, sign in/);
+	assert.equal((await call(DB, "POST", `/api/parties/${partyId}/members`, { browserId: victorBrowser, body: { name: "Victor 2" } })).status, 201);
 });

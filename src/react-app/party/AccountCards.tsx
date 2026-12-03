@@ -5,7 +5,7 @@
  * - DeletePartyCard: the organiser's danger zone.
  */
 import { useId, useState, type FormEvent } from "react";
-import { linkMembershipToAccount, signInHref } from "../auth/auth-api";
+import { signInHref } from "../auth/auth-api";
 import { useAuth } from "../auth/auth-context";
 import { SignInForm } from "../auth/SignInForm";
 import { Link } from "../components/Link";
@@ -59,37 +59,10 @@ export function SecurePartyCard() {
 }
 
 export function OtherDevicesCard() {
-	const { partyId, me, refresh } = usePartyContext();
-	const { user, refresh: refreshAuth } = useAuth();
-	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState("");
-	if (!me || me.hasAccount || user === undefined) return null;
-
-	if (user) {
-		// Signed in, but this membership came from this browser: linking it is an explicit choice.
-		const link = async () => {
-			setBusy(true);
-			setError("");
-			try {
-				await linkMembershipToAccount(partyId);
-				await refresh();
-				void refreshAuth();
-			} catch (caught) {
-				setError(errorMessage(caught, "Could not link your account. Please try again."));
-				setBusy(false);
-			}
-		};
-		return (
-			<section className="card account-card" aria-labelledby="devices-heading">
-				<h2 id="devices-heading"><span aria-hidden="true">📱 </span>Use this party on all your devices</h2>
-				<p className="card-lead">Link your place here (“{me.name}”) to {user.email}, so you’re recognised wherever you sign in.</p>
-				<button type="button" className="btn btn-secondary btn-block" disabled={busy} onClick={() => void link()}>
-					{busy ? "Linking…" : "Link to my account"}
-				</button>
-				<div role="alert">{error && <p className="alert alert-error">{error}</p>}</div>
-			</section>
-		);
-	}
+	const { partyId, me } = usePartyContext();
+	const { user } = useAuth();
+	// Signed in: the party page offers "Link <name> to your account?" (IdentityBanners) instead.
+	if (!me || me.hasAccount || user !== null) return null;
 
 	return (
 		<section className="card account-card" aria-labelledby="devices-heading">

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import app from "./index.ts";
 import { SESSION_REFRESH_MS } from "./lib/auth.ts";
-import { MAGIC_LINK_SENT_MESSAGE, MAX_LINKS_PER_EMAIL, MAX_LINKS_PER_IP } from "./routes/auth.ts";
+import { MAGIC_LINK_SENT_MESSAGE, MAX_LINKS_PER_EMAIL_NETWORK as MAX_LINKS_PER_EMAIL, MAX_LINKS_PER_IP } from "./routes/auth.ts";
 import {
 	SESSION_COOKIE, callApi as call, fakeEmail, makeLegacyParty, sessionCookieFrom, signIn,
 } from "./test-support/auth.mjs";
@@ -138,7 +138,7 @@ test("links are rate limited per email and per client IP, storing only hashes", 
 	assert.equal((await requestLink(DB, EMAIL, { email: "one-more@example.com" }, { headers: { "CF-Connecting-IP": "198.51.100.1" } })).status, 202);
 
 	const keys = DB.sqlite.prepare("SELECT key FROM auth_rate_limits").all().map((row) => row.key);
-	assert.ok(keys.every((key) => key === "global" || /^(email|email-day|ip):[\da-f]{64}$/.test(key)), "no raw emails or IPs");
+	assert.ok(keys.every((key) => key === "global" || /^(email|email-day|email-net|ip|net):[\da-f]{64}$/.test(key)), "no raw emails or IPs");
 	assert.ok(!JSON.stringify(keys).includes("203.0.113.9"));
 
 	// Old windows are purged opportunistically.

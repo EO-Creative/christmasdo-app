@@ -188,11 +188,17 @@ partyRoutes.post("/", async (c) => {
 
 partyRoutes.get("/:partyId", async (c) => {
 	const party = await requireParty(c, c.req.param("partyId"));
-	const [members, me, admin] = await Promise.all([
+	const [members, me, admin, user] = await Promise.all([
 		listMembers(requireDb(c), party.id),
 		getMember(c, party.id),
 		isAdmin(c, party),
+		getSessionUser(c),
 	]);
+	// Signed in, but this browser itself joined as someone else: tell the caller (only them) so the page
+	// can ask which person they are before anything is written.
+	const browserId = getBrowserId(c);
+	const browserRow = user && me && browserId ? await findMemberByBrowser(requireDb(c), party.id, browserId) : undefined;
+	const browserMember = browserRow && browserRow.id !== me?.id ? toMemberDto(browserRow) : null;
 	noStore(c);
 	return c.json({
 		party: toPartyDto(party),
@@ -205,6 +211,7 @@ partyRoutes.get("/:partyId", async (c) => {
 		isAdmin: admin,
 		// True once an organiser account runs the party (organiser links no longer apply).
 		organiserSecured: party.organiser_user_id !== null,
+		browserMember,
 	});
 });
 
@@ -312,6 +319,13 @@ partyRoutes.post("/:partyId/members", async (c) => {
 	const existing = await getMember(c, party.id);
 	const namesake = await findDevicelessNamesake(db, party.id, name, existing?.id);
 	if (namesake) throw apiError(409, namesakeMessage(namesake));
+	// Someone with an account already uses this name here: they should sign in rather than join twice.
+	const accountNamesake = await db.prepare(`SELECT name FROM party_members
+		WHERE party_id = ? AND name = ? COLLATE NOCASE AND user_id IS NOT NULL AND id IS NOT ? LIMIT 1`)
+		.bind(party.id, name, existing?.id ?? null).first<string>("name");
+	if (accountNamesake) {
+		throw apiError(409, `${accountNamesake} is already in this party with an account. If that’s you, sign in to continue as ${accountNamesake}; otherwise use a different name.`);
+	}
 
 	if (existing) {
 		// Rename (works for any of the member's devices). Never links the account: that is an explicit

@@ -189,13 +189,23 @@ export function rateLimitMailbox(email: string): string {
 	return `${local}@${domain}`;
 }
 
-/** The client network for rate limiting: the IPv4 address, or the /64 prefix of an IPv6 address. */
-export function rateLimitNetwork(ip: string): string {
-	if (!ip.includes(":")) return ip;
-	const [head, tail = ""] = ip.toLowerCase().split("::");
+function ipv6Groups(ip: string): string[] {
+	const lower = ip.toLowerCase();
+	const [head, tail = ""] = lower.split("::");
 	const left = head ? head.split(":") : [];
-	const right = ip.includes("::") && tail ? tail.split(":") : [];
+	const right = lower.includes("::") && tail ? tail.split(":") : [];
 	const missing = 8 - left.length - right.length;
-	const groups = ip.includes("::") ? [...left, ...Array(Math.max(missing, 0)).fill("0"), ...right] : left;
-	return `${groups.slice(0, 4).map((group) => group.replace(/^0+(?=.)/, "")).join(":")}::/64`;
+	const groups = lower.includes("::") ? [...left, ...Array(Math.max(missing, 0)).fill("0"), ...right] : left;
+	return groups.map((group) => group.replace(/^0+(?=.)/, ""));
+}
+
+/** One client address for rate limiting (IPv6 written canonically, so spellings can't differ). */
+export function rateLimitAddress(ip: string): string {
+	return ip.includes(":") ? ipv6Groups(ip).join(":") : ip;
+}
+
+/** The client network for rate limiting: an IPv4 /24 or an IPv6 /64. */
+export function rateLimitNetwork(ip: string): string {
+	if (!ip.includes(":")) return `${ip.split(".").slice(0, 3).join(".")}.0/24`;
+	return `${ipv6Groups(ip).slice(0, 4).join(":")}::/64`;
 }

@@ -116,6 +116,36 @@ export function savePartyDraft(draft: Omit<PartyDraft, "savedAt"> | null): void 
 	writeStorage(draftKey, draft ? JSON.stringify({ ...draft, savedAt: Date.now() }) : null);
 }
 
+/* ----- Account hints ----- */
+
+const accountPartyKey = (partyId: string) => `christmasdo-account-party:${partyId}`;
+
+/** This browser has used the party while signed in (so after signing out, suggest signing in again). */
+export function rememberAccountParty(partyId: string): void {
+	writeStorage(accountPartyKey(partyId), "1");
+}
+
+export function hasAccountParty(partyId: string): boolean {
+	return readStorage(accountPartyKey(partyId)) === "1";
+}
+
+/** Per-tab acknowledgements (sessionStorage): banners the person has answered for a party. */
+export function readSessionFlag(key: string): boolean {
+	try {
+		return window.sessionStorage.getItem(`christmasdo-${key}`) === "1";
+	} catch {
+		return false;
+	}
+}
+
+export function writeSessionFlag(key: string): void {
+	try {
+		window.sessionStorage.setItem(`christmasdo-${key}`, "1");
+	} catch {
+		// Storage unavailable: the banner simply shows again next time.
+	}
+}
+
 /* ----- Recently viewed parties ----- */
 
 export interface RecentParty {

@@ -25,7 +25,7 @@ import type { AppEnv } from "../types.ts";
 import { publicOrigin } from "../../shared/origin.ts";
 import {
 	MAGIC_LINK_TTL_MS, SESSION_TTL_MS, clearSessionCookie, generateToken, getSessionUser, isValidToken, issueLoginNonce,
-	loginNonceHash, maskEmail, normaliseEmail, rateLimitMailbox, rateLimitNetwork, requireUser, safeReturnTo,
+	loginNonceHash, maskEmail, normaliseEmail, rateLimitAddress, rateLimitMailbox, rateLimitNetwork, requireUser, safeReturnTo,
 	setSessionCookie, toUserDto,
 } from "../lib/auth.ts";
 import { signInEmail } from "../lib/auth-email.ts";
@@ -39,11 +39,19 @@ export const authRoutes = new Hono<AppEnv>();
 
 export const RATE_WINDOW_MS = 60 * 60 * 1000;
 export const DAY_MS = 24 * 60 * 60 * 1000;
-export const MAX_LINKS_PER_EMAIL = 5;
-export const MAX_LINKS_PER_EMAIL_PER_DAY = 10;
+/** Per (mailbox, client network) per hour: one network can't lock a person out of their own inbox. */
+export const MAX_LINKS_PER_EMAIL_NETWORK = 5;
+/** Per mailbox from anywhere, per hour and per day. */
+export const MAX_LINKS_PER_EMAIL = 20;
+export const MAX_LINKS_PER_EMAIL_PER_DAY = 30;
+/** Per client address, and per network (IPv4 /24, IPv6 /64), per hour. */
 export const MAX_LINKS_PER_IP = 20;
-/** Every sign-in email the app sends in an hour; protects the sending reputation and quota. */
-export const MAX_LINKS_GLOBAL_PER_HOUR = 300;
+export const MAX_LINKS_PER_NETWORK = 60;
+/**
+ * Above this many sign-in emails in an hour a warning is logged. Deliberately not a hard cap: a global
+ * cap lets a handful of networks block every sign-in. Cloudflare's own daily sending quota bounds cost.
+ */
+export const GLOBAL_LINKS_WARN_PER_HOUR = 300;
 
 export const MAGIC_LINK_SENT_MESSAGE = "Check your inbox: if that address can receive email, a sign-in link is on its way.";
 const invalidLinkMessage = "This sign-in link has expired or has already been used. Request a new one and use the latest email.";
@@ -62,7 +70,6 @@ async function bumpRateLimit(db: D1Database, key: string, windowStart: number): 
 }
 
 const tooMany = () => apiError(429, "That’s a lot of sign-in links. Please wait a while (up to an hour) before asking for another.");
-const busy = () => apiError(503, "Lots of people are signing in right now. Please try again in a few minutes.");
 
 authRoutes.post("/magic-link", async (c) => {
 	const db = requireDb(c);
@@ -107,14 +114,20 @@ authRoutes.post("/magic-link", async (c) => {
 	const hour = Math.floor(now / RATE_WINDOW_MS) * RATE_WINDOW_MS;
 	const day = Math.floor(now / DAY_MS) * DAY_MS;
 	// Only hashes are stored, never the raw IP or email. CF-Connecting-IP is always set in production;
-	// without it (local tools) the per-email and global limits still apply. IPv6 counts per /64 and
-	// addresses per real mailbox (no +tags, Gmail dots), so neither can be varied to dodge the limits.
+	// without it (local tools) the per-mailbox limits still apply. Addresses count per real mailbox (no
+	// +tags, Gmail dots) and networks per IPv4 /24 or IPv6 /64, so neither can be varied to dodge them.
 	const ip = c.req.header("CF-Connecting-IP");
-	if (ip && (await bumpRateLimit(db, `ip:${await hashToken(rateLimitNetwork(ip))}`, hour)) > MAX_LINKS_PER_IP) throw tooMany();
-	const mailbox = await hashToken(rateLimitMailbox(email));
-	if ((await bumpRateLimit(db, `email:${mailbox}`, hour)) > MAX_LINKS_PER_EMAIL) throw tooMany();
-	if ((await bumpRateLimit(db, `email-day:${mailbox}`, day)) > MAX_LINKS_PER_EMAIL_PER_DAY) throw tooMany();
-	if ((await bumpRateLimit(db, "global", hour)) > MAX_LINKS_GLOBAL_PER_HOUR) throw busy();
+	const network = ip ? rateLimitNetwork(ip) : "unknown";
+	if (ip && (await bumpRateLimit(db, `ip:${await hashToken(rateLimitAddress(ip))}`, hour)) > MAX_LINKS_PER_IP) throw tooMany();
+	if (ip && (await bumpRateLimit(db, `net:${await hashToken(network)}`, hour)) > MAX_LINKS_PER_NETWORK) throw tooMany();
+	const mailbox = rateLimitMailbox(email);
+	const mailboxHash = await hashToken(mailbox);
+	if ((await bumpRateLimit(db, `email-net:${await hashToken(`${mailbox} ${network}`)}`, hour)) > MAX_LINKS_PER_EMAIL_NETWORK) throw tooMany();
+	if ((await bumpRateLimit(db, `email:${mailboxHash}`, hour)) > MAX_LINKS_PER_EMAIL) throw tooMany();
+	if ((await bumpRateLimit(db, `email-day:${mailboxHash}`, day)) > MAX_LINKS_PER_EMAIL_PER_DAY) throw tooMany();
+	if ((await bumpRateLimit(db, "global", hour)) === GLOBAL_LINKS_WARN_PER_HOUR + 1) {
+		console.warn(`auth: more than ${GLOBAL_LINKS_WARN_PER_HOUR} sign-in links requested this hour`);
+	}
 
 	const token = generateToken();
 	const nonce = issueLoginNonce(c);

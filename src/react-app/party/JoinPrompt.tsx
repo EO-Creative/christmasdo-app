@@ -1,6 +1,10 @@
 import { useId, useState, type FormEvent } from "react";
 import { ClaimGuestPicker } from "../guests/ClaimGuestPicker";
+import { signInHref } from "../auth/auth-api";
 import { useAuth } from "../auth/auth-context";
+import { Link } from "../components/Link";
+import { hasAccountParty } from "../lib/storage";
+import { partyTabHref } from "./links";
 import { errorMessage } from "../lib/api";
 import { formatDateTime, formatMoney } from "../lib/format";
 import { usePartyContext } from "./party-context";
@@ -44,6 +48,12 @@ export function JoinPrompt() {
 					<strong>{joined.length} {joined.length === 1 ? "person has" : "people have"} joined:</strong>{" "}
 					{shown.map((member) => member.name).join(", ")}{joined.length > shown.length ? ` and ${joined.length - shown.length} more` : ""}
 				</p>
+			)}
+			{user === null && hasAccountParty(partyId) && (
+				<div className="alert join-account-hint" role="note">
+					<span>You’ve used this party with an account — sign in instead to pick up where you left off.</span>
+					<Link to={signInHref(partyTabHref(partyId, "overview"))} className="btn btn-primary btn-sm">Sign in</Link>
+				</div>
 			)}
 			<ClaimGuestPicker />
 			<form className="join-form" onSubmit={join}>
