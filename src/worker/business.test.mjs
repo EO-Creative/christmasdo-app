@@ -433,7 +433,7 @@ test("deleting an account cascades its site role, refusing the last admin", asyn
 	assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM role_audit WHERE action = 'account_deleted'").get().n, 1);
 });
 
-test("deleting an account releases its venues and is refused while a paid listing runs", async () => {
+test("deleting an account releases its venues (paid listings are cancelled by billing.test.mjs)", async () => {
 	const DB = createTestD1();
 	const cookie = await signIn(DB, "manager@kingsarms.co.uk");
 	const claimed = (await claimKingsArms(DB, cookie)).data.venue.id;
@@ -444,8 +444,6 @@ test("deleting an account releases its venues and is refused while a paid listin
 	const pendingCookie = await signIn(DB, "hopeful@gmail.com");
 	await claimKingsArms(DB, pendingCookie);
 
-	DB.sqlite.prepare("UPDATE venues SET listing_status = 'active', listing_active_until = ? WHERE id = ?").run(Date.now() + 86_400_000, claimed);
-	assert.equal((await call(DB, "DELETE", "/api/auth/me", { cookie })).status, 409);
 	DB.sqlite.prepare("UPDATE venues SET listing_status = 'comped' WHERE id = ?").run(claimed);
 
 	assert.equal((await call(DB, "DELETE", "/api/auth/me", { cookie })).status, 200);

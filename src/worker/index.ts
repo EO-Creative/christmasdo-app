@@ -10,6 +10,7 @@ import { PRODUCTION_ORIGIN } from "../shared/origin.ts";
 import { apiError } from "./lib/http.ts";
 import { adminRoutes } from "./routes/admin.ts";
 import { authRoutes } from "./routes/auth.ts";
+import { billingRoutes, stripeWebhookRoutes } from "./routes/billing.ts";
 import { businessRoutes } from "./routes/business.ts";
 import { guestRoutes } from "./routes/guests.ts";
 import { budgetRoutes } from "./routes/budget.ts";
@@ -35,8 +36,15 @@ const app = new Hono<AppEnv>();
  * (Requests without Origin, such as curl or same-origin GETs, are allowed; bodies are JSON-only and the
  * session cookie is SameSite=Lax.)
  */
+/**
+ * The ONLY path exempt from the CSRF checks below: Stripe's server-to-server webhook, authenticated by
+ * its Stripe-Signature HMAC instead (routes/billing.ts). Exact match on POST; nothing else is exempt.
+ */
+export const STRIPE_WEBHOOK_PATH = "/api/stripe/webhook";
+
 app.use("/api/*", async (c, next) => {
 	const method = c.req.method;
+	if (method === "POST" && c.req.path === STRIPE_WEBHOOK_PATH) return next();
 	if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
 		const origin = c.req.header("Origin");
 		if (origin !== undefined && origin !== new URL(c.req.url).origin && origin !== PRODUCTION_ORIGIN) {
@@ -68,6 +76,8 @@ const routeModules: ReadonlyArray<readonly [string, Hono<AppEnv>]> = [
 	["/api/parties", partyRoutes],
 	["/api/business", businessRoutes], // venue business accounts: claims, new venues, profiles
 	["/api/admin", adminRoutes], // site admins (user_roles): venue review queue, comps, admin roles
+	["/api/billing", billingRoutes], // venue listing billing (Stripe Checkout / portal)
+	["/api/stripe", stripeWebhookRoutes], // Stripe webhook (signature-verified; CSRF-exempt, see above)
 	["/p", invitePreviewRoutes], // link-preview meta for invite pages (assets.run_worker_first)
 	["/api/parties/:partyId/guests", guestRoutes],
 	["/api/parties/:partyId/budget", budgetRoutes],

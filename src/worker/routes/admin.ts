@@ -3,7 +3,8 @@
  * a signed-in site admin (401 / 403 otherwise). Only these routes return other people's emails.
  *
  *   GET    /queue                       pending claims, and venues in pending_review (with review.reason)
- *   GET    /venues?q=                   venues (latest 100, optional name filter) with listing state
+ *   GET    /venues?q=                   venues (latest 100, optional name filter) with listing state and the
+ *                                       latest Stripe subscription (status, payer email, payer still manages?)
  *   POST   /claims/:claimId/decision    { decision, transferOwnership?, overrideLimit? } (approve publishes a draft)
  *   POST   /venues/:venueId/review      { decision: "approve" | "reject" } publish (first publish review) / reject
  *   POST   /venues/:venueId/owner       { email, overrideLimit? } make an existing account the owner
@@ -15,6 +16,7 @@
 import { Hono } from "hono";
 import type { AppEnv } from "../types.ts";
 import { normaliseEmail } from "../lib/auth.ts";
+import { adminBillingDto, adminBillingSql } from "../lib/billing.ts";
 import { apiError, noStore, readJsonObject, rejectUnknownKeys, requireDb } from "../lib/http.ts";
 import { countSiteAdmins, MAX_SITE_ADMINS, requireSiteAdmin, roleAuditStatement } from "../lib/site-roles.ts";
 import { isValidUuid } from "../lib/validation.ts";
@@ -71,12 +73,16 @@ adminRoutes.get("/venues", async (c) => {
 	const now = Date.now();
 	const { results } = await db.prepare(`
 		SELECT ${VENUE_COLUMNS}, (SELECT u.email FROM venue_managers m JOIN users u ON u.id = m.user_id
-			WHERE m.venue_id = v.id AND m.role = 'owner') AS owner_email
+			WHERE m.venue_id = v.id AND m.role = 'owner') AS owner_email, ${adminBillingSql("v")} AS billing_json
 		FROM venues v WHERE (? = '' OR v.name LIKE '%' || ? || '%' ESCAPE '\\')
 		ORDER BY v.updated_at DESC LIMIT 100
-	`).bind(q, q.replace(/[\\%_]/g, (match) => `\\${match}`)).all<VenueRow & { owner_email: string | null }>();
+	`).bind(q, q.replace(/[\\%_]/g, (match) => `\\${match}`)).all<VenueRow & { owner_email: string | null; billing_json: string | null }>();
 	noStore(c);
-	return c.json({ venues: results.map((row) => ({ ownerEmail: row.owner_email, venue: toManagedVenueDto(row, null, now) })) });
+	return c.json({
+		venues: results.map((row) => ({
+			ownerEmail: row.owner_email, billing: adminBillingDto(row.billing_json), venue: toManagedVenueDto(row, null, now),
+		})),
+	});
 });
 
 async function managedVenueCount(db: D1Database, userId: string): Promise<number> {

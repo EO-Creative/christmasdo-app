@@ -8,8 +8,8 @@
  *   POST   /verify                { token, linkMembership? } → { user, returnTo, linked } and the session cookie
  *   GET    /me                    { user | null, parties: [...] } (organised and joined)
  *   PATCH  /me                    { displayName }
- *   DELETE /me                    delete the account (refused while it organises a party, runs a paid venue
- *                                 listing, or is the last site admin)
+ *   DELETE /me                    delete the account (refused while it organises a party or is the last site
+ *                                 admin; venue listings it pays for are cancelled at Stripe first)
  *   POST   /sign-out              end this session (this device forgets account-linked memberships)
  *   POST   /sign-out-everywhere   end every session of this account
  *
@@ -36,6 +36,7 @@ import { MAX_PARTY_MEMBERS } from "../lib/parties.ts";
 import { findMemberByBrowser, getBrowserId, getMember, hashToken, requireParty } from "../lib/party-auth.ts";
 import { countSiteAdmins } from "../lib/site-roles.ts";
 import { isValidUuid, optionalText } from "../lib/validation.ts";
+import { cancelBillingForAccountDeletion } from "../lib/billing.ts";
 import { venueAccountDeletion } from "../lib/venues.ts";
 
 export const authRoutes = new Hono<AppEnv>();
@@ -386,13 +387,14 @@ authRoutes.delete("/me", async (c) => {
 			? "You organise a party. Delete it first (Overview → Delete party), then delete your account."
 			: `You organise ${organised} parties. Delete them first (Overview → Delete party), then delete your account.`);
 	}
-	// Venues: refused while a paid listing runs; unpublished venues only this account manages go.
-	const venues = await venueAccountDeletion(db, user.id);
-	if (venues.blocker) throw apiError(409, venues.blocker);
 	// Site roles cascade, but the last site admin can't leave the site without one.
 	const lastAdminMessage = "You're the only site admin. Make someone else a site admin first, then delete your account.";
 	const isAdmin = await db.prepare("SELECT 1 AS ok FROM user_roles WHERE user_id = ? AND role = 'site_admin'").bind(user.id).first();
 	if (isAdmin && (await countSiteAdmins(db)) <= 1) throw apiError(409, lastAdminMessage);
+	// Venue listings this account pays for are cancelled at Stripe first (503 if that can't happen).
+	await cancelBillingForAccountDeletion(c, user.id);
+	// Unpublished venues only this account manages go; other owned venues return to review.
+	const venues = venueAccountDeletion(db, user.id);
 	const now = Date.now();
 	// Memberships stay (user_id becomes NULL, so the person is no longer recognised on other devices);
 	// sessions, venue manager rows, venue claims and site roles cascade.

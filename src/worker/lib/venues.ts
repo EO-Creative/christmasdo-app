@@ -526,40 +526,36 @@ function trustedIdentity(venue: SearchVenue, profile: LiveVenueProfile, type: Ve
 /* ----- Account deletion ----- */
 
 /**
- * What deleting an account means for its venues. `blocker` is a 409 message (an owned venue with a
- * paid listing still running — billing should cancel it first); `statements` run in the deletion
- * batch BEFORE the users row is deleted:
- * - venues the account created that were never approved and that nobody else manages are deleted;
- * - other venues it owns become ownerless: back to pending_review (reason 'orphaned') and a comped
- *   listing is dropped, until a site admin assigns a new owner (POST /api/admin/venues/:id/owner).
+ * `WHERE` condition on `venues` (two binds: userId, userId): the venues deleted with the account —
+ * created by it, never approved, and managed by nobody else.
+ */
+export const ACCOUNT_DELETION_VENUES_SQL = `created_by_user_id = ? AND reviewed_at IS NULL
+	AND NOT EXISTS (SELECT 1 FROM venue_managers m WHERE m.venue_id = venues.id AND m.user_id <> ?)`;
+
+/**
+ * What deleting an account means for its venues. Paid listings don't block it: billing cancels what the
+ * account pays for first (lib/billing.ts cancelBillingForAccountDeletion). `statements` run in the
+ * deletion batch BEFORE the users row is deleted:
+ * - venues the account created that were never approved and that nobody else manages are deleted
+ *   ({@link ACCOUNT_DELETION_VENUES_SQL});
+ * - other venues it owns become ownerless: back to pending_review (reason 'orphaned') and a comp is
+ *   dropped (falling back to any listing someone else still pays for), until a site admin assigns a new
+ *   owner (POST /api/admin/venues/:id/owner).
  * Manager rows and claims cascade with the account.
  */
-export async function venueAccountDeletion(db: D1Database, userId: string): Promise<{ blocker?: string; statements: D1PreparedStatement[] }> {
-	const paid = await db.prepare(`
-		SELECT COUNT(*) AS n FROM venue_managers m JOIN venues v ON v.id = m.venue_id
-		WHERE m.user_id = ? AND m.role = 'owner' AND v.listing_status = 'active' AND v.listing_active_until > ?
-	`).bind(userId, Date.now()).first<number>("n");
-	if (paid) {
-		return {
-			blocker: paid === 1
-				? "Your venue has a paid listing running. Cancel it first (For venues → your venue), then delete your account."
-				: `${paid} of your venues have paid listings running. Cancel them first (For venues), then delete your account.`,
-			statements: [],
-		};
-	}
+export function venueAccountDeletion(db: D1Database, userId: string): { statements: D1PreparedStatement[] } {
+	const now = Date.now();
 	return {
 		statements: [
-			db.prepare(`
-				DELETE FROM venues WHERE created_by_user_id = ? AND reviewed_at IS NULL
-				AND NOT EXISTS (SELECT 1 FROM venue_managers m WHERE m.venue_id = venues.id AND m.user_id <> ?)
-			`).bind(userId, userId),
+			db.prepare(`DELETE FROM venues WHERE ${ACCOUNT_DELETION_VENUES_SQL}`).bind(userId, userId),
 			db.prepare(`
 				UPDATE venues SET status = CASE WHEN status = 'rejected' THEN status ELSE 'pending_review' END,
 					review_reason = CASE WHEN status = 'rejected' THEN review_reason ELSE 'orphaned' END,
-					listing_status = CASE WHEN listing_status = 'comped' THEN 'inactive' ELSE listing_status END,
+					listing_status = CASE WHEN listing_status <> 'comped' THEN listing_status
+						WHEN listing_active_until > ? THEN 'active' ELSE 'inactive' END,
 					updated_at = ?
 				WHERE id IN (SELECT venue_id FROM venue_managers WHERE user_id = ? AND role = 'owner')
-			`).bind(Date.now(), userId),
+			`).bind(now, now, userId),
 		],
 	};
 }

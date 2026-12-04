@@ -9,6 +9,10 @@ export type WorkerBindings = {
 	ASSETS?: Fetcher;
 	/** Cloudflare Email Service (`send_email` binding); see lib/mailer.ts. */
 	EMAIL?: SendEmail;
+	/** Stripe secret key (sk_test_… / sk_live_…); billing is off unless this AND the webhook secret are set. */
+	STRIPE_SECRET_KEY?: string;
+	/** Signing secret (whsec_…) of the https://christmasdo.app/api/stripe/webhook endpoint. */
+	STRIPE_WEBHOOK_SECRET?: string;
 };
 
 /**
