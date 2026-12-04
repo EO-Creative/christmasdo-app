@@ -1,0 +1,183 @@
+/* "More about this venue" (VenueMoreDetails.tsx). Every selector is prefixed .venue-details-. */
+
+.venue-details {
+	margin-top: var(--space-3);
+	min-width: 0;
+}
+
+.venue-details-toggle {
+	min-height: 40px;
+	gap: var(--space-2);
+	padding-inline: var(--space-2);
+}
+
+.venue-details-chevron {
+	display: inline-block;
+	width: 1em;
+	text-align: center;
+}
+
+.venue-details-panel {
+	margin-top: var(--space-2);
+	padding: var(--space-3) var(--space-4);
+	border: 1px solid var(--color-border);
+	border-radius: var(--radius-md);
+	background: var(--color-surface-muted);
+	color: var(--color-text);
+	font-size: var(--text-sm);
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.venue-details-panel[hidden] {
+	display: none;
+}
+
+.venue-details-skeleton {
+	display: grid;
+	gap: var(--space-2);
+}
+
+.venue-details-skeleton-line {
+	display: block;
+	height: 0.8em;
+	border-radius: var(--radius-sm);
+	background: linear-gradient(90deg, var(--color-border) 0%, var(--color-surface) 50%, var(--color-border) 100%);
+	background-size: 200% 100%;
+	animation: venue-details-shimmer 1.4s ease-in-out infinite;
+}
+
+.venue-details-skeleton-short {
+	width: 60%;
+}
+
+@keyframes venue-details-shimmer {
+	from { background-position: 100% 0; }
+	to { background-position: -100% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.venue-details-skeleton-line {
+		animation: none;
+	}
+}
+
+.venue-details-error {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2);
+	margin: 0;
+}
+
+.venue-details-body {
+	display: grid;
+	gap: var(--space-3);
+}
+
+.venue-details-description p {
+	margin: 0;
+}
+
+.venue-details-source {
+	color: var(--color-text-muted);
+	font-size: var(--text-xs);
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	margin-bottom: var(--space-1) !important;
+}
+
+.venue-details-text {
+	line-height: 1.5;
+}
+
+.venue-details-note,
+.venue-details-sources,
+.venue-details-empty {
+	margin: var(--space-1) 0 0;
+	color: var(--color-text-muted);
+	font-size: var(--text-xs);
+}
+
+.venue-details-note:empty {
+	display: none;
+}
+
+.venue-details-facts {
+	display: grid;
+	gap: var(--space-2);
+	margin: 0;
+}
+
+.venue-details-fact {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 0;
+}
+
+@media (min-width: 480px) {
+	.venue-details-fact {
+		grid-template-columns: 9rem minmax(0, 1fr);
+		gap: var(--space-3);
+	}
+}
+
+.venue-details-fact dt {
+	color: var(--color-text-muted);
+	font-weight: 600;
+}
+
+.venue-details-fact dd {
+	margin: 0;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.venue-details-fact-source {
+	color: var(--color-text-muted);
+}
+
+.venue-details-report {
+	margin-top: var(--space-3);
+	padding-top: var(--space-3);
+	border-top: 1px solid var(--color-border);
+}
+
+.venue-details-report-summary {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2);
+}
+
+.venue-details-report-summary p {
+	margin: 0;
+}
+
+.venue-details-report-form .field {
+	margin: 0;
+}
+
+.venue-details-report-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.venue-details-report-input {
+	flex: 1 1 8rem;
+	max-width: 12rem;
+	min-width: 0;
+}
+
+.venue-details-report-input .input {
+	width: 100%;
+	min-height: 40px;
+}
+
+.venue-details-report-row .btn {
+	min-height: 40px;
+}

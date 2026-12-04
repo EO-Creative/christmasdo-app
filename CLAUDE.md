@@ -36,7 +36,8 @@ src/worker/
   lib/geoapify.ts, lib/search-snapshot.ts   venue search internals
   lib/venues.ts                   venue business profiles: liveVenueSql()/isVenueLive() (the ONE listing rule),
                                   requireVenueManager, profile validation, search merge, account-deletion rules
-  lib/venue-places.ts             fetchPlaceDetails(): trusted Geoapify Place Details for one place
+  lib/venue-places.ts             fetchPlaceDetails()/fetchPlaceProperties(): trusted Geoapify Place Details for one place
+  lib/venue-details.ts, lib/venue-web.ts   "More about this venue" enrichment (see below); safe page fetching
   lib/site-roles.ts               isSiteAdmin/requireSiteAdmin (user_roles), roleAuditStatement()
   routes/                         one Hono sub-app per area: auth, locations, interpret, venues, searches, parties,
                                   business (/api/business: venue claims/profiles), admin (/api/admin: site admins)
@@ -53,7 +54,8 @@ src/react-app/
   landing/                        "/" landing + create-party form (signed-out drafts resume after sign-in)
   party/                          PartyProvider/party-context (PartyContext), PartyPage, JoinPrompt, Overview, tabs.tsx
   venues/                         VenueFinder (standalone + embedded), VenuesTab, VenuesOverviewCard, map,
-                                  VenueProfileBits (verified profile on result cards, "Is this your venue?")
+                                  VenueProfileBits (verified profile on result cards, "Is this your venue?"),
+                                  VenueMoreDetails (lazy "More about this venue" panel + organiser price report)
   business/                       /business pages: BusinessPage, ClaimVenuePage, NewVenuePage, VenueEditorPage,
                                   BusinessAdminPage, ListingStatusCard (billing placeholder), business-api.ts
 ```
@@ -194,6 +196,23 @@ Cloudflare serves `index.html` for unknown navigation paths (`not_found_handling
 - **Enrichment** should key on `venues.source_key` / `geoapify_place_id` and may reuse
   `fetchPlaceDetails`/`placeDetailsFromProperties`. Never expose manager/claimant emails outside
   `/api/admin`. Photos are not supported yet.
+
+### Venue details (0016)
+
+- `GET /api/venues/details?key=<sourceKey | venue:<uuid>>&placeId=<place_id>` (routes/venue-details.ts, anonymous)
+  returns `VenueDetailsDto` (src/shared/venue-details.ts). Per field, first source wins: **live profile** (read
+  live, never cached) → OSM tags via Place Details → the venue homepage's meta/og description → Wikipedia
+  summary (CC BY-SA, attributed) → Workers AI sentence from those facts only (validated, "AI summary").
+  Price: profile, else organiser reports when ≥ 2 organiser accounts reported (one value per organiser).
+- Enrichment (lib/venue-details.ts) is cached in `venue_details_cache` (30 days; not found 3 days; provider
+  error 15 min; `pending` row = per-venue lock; ≤ 5000 rows). Uncached lookups: 400/day site-wide and 30/hour
+  per client network (`auth_rate_limits`); AI summaries 200/day (`venue_details_usage`). A client-supplied
+  placeId must resolve to the requested sourceKey or nothing is cached.
+- Outbound pages (lib/venue-web.ts): `safePublicUrl` (http(s), DNS names only, default ports, no credentials),
+  ≤ 3 hand-followed redirects re-validated per hop, robots.txt per origin (5xx = disallow), 256 KB cap, UA
+  `ChristmasDoBot/1.0 (+https://christmasdo.app)` — never add contact emails. Fetched text only, never HTML.
+- `/api/parties/:partyId/venue-prices` (organiser): GET / PUT `{ venueKey, pricePerHeadPence }` / DELETE
+  `?venueKey=`; the venue must be in one of the party's recent searches; ≤ 20 per party; cascades with the party.
 
 ### API conventions
 

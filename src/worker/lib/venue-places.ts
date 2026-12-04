@@ -52,20 +52,30 @@ export function placeDetailsFromProperties(properties: unknown, placeId: string)
 }
 
 /**
- * Fetches a place by its Geoapify place_id. Returns undefined when the place doesn't exist or the
- * response is unusable; throws on network/provider failure.
+ * The raw Place Details properties (OSM tags under `datasource.raw`) for a Geoapify place_id. Undefined
+ * when the place doesn't exist or the response is unusable; throws on network/provider failure.
  */
-export async function fetchPlaceDetails(apiKey: string, placeId: string): Promise<PlaceDetails | undefined> {
+export async function fetchPlaceProperties(apiKey: string, placeId: string, signal?: AbortSignal): Promise<Record<string, unknown> | undefined> {
 	if (!isGeoapifyPlaceId(placeId)) return undefined;
 	const params = new URLSearchParams({ id: placeId, features: "details", lang: "en", apiKey });
-	const response = await fetch(`https://api.geoapify.com/v2/place-details?${params}`, { signal: AbortSignal.timeout(10000) });
+	const timeout = AbortSignal.timeout(10000);
+	const response = await fetch(`https://api.geoapify.com/v2/place-details?${params}`, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
 	if (response.status === 404 || response.status === 400) return undefined;
 	if (!response.ok) throw new Error("Place details unavailable");
 	const data: unknown = await response.json();
 	if (!isRecord(data) || !Array.isArray(data.features)) return undefined;
 	const feature = data.features.find((item) => isRecord(item) && isRecord(item.properties) && item.properties.feature_type === "details")
 		?? data.features[0];
-	return placeDetailsFromProperties(isRecord(feature) ? feature.properties : undefined, placeId);
+	return isRecord(feature) && isRecord(feature.properties) ? feature.properties : undefined;
+}
+
+/**
+ * Fetches a place by its Geoapify place_id. Returns undefined when the place doesn't exist or the
+ * response is unusable; throws on network/provider failure.
+ */
+export async function fetchPlaceDetails(apiKey: string, placeId: string): Promise<PlaceDetails | undefined> {
+	const properties = await fetchPlaceProperties(apiKey, placeId);
+	return properties ? placeDetailsFromProperties(properties, placeId) : undefined;
 }
 
 /** How far around a claimed place to look for other venues using the same website domain. */

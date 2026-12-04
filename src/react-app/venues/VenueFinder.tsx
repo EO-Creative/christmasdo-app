@@ -10,6 +10,7 @@ import { AnchorBanner, AnchorPill, BackToTownButton, NearbyButton, PlanAnchorPic
 import { anchorContext, formatDistance, shouldSearchMapArea, typesAround, type AnchorOption } from "./nearby-utils";
 import { ResultsMap } from "./ResultsMap";
 import { ClaimVenueLink, VenueProfileDetails, profileListedCapacity } from "./VenueProfileBits";
+import { VenueMoreDetails } from "./VenueMoreDetails";
 import { distanceMeters, getVenueCoordinates, type VenueType as MapVenueType } from "./map-utils";
 import { getCapacityStatus } from "./venue-utils";
 import { mapSearchCenter, normalizedResults, radiusOptions, requestJson, safeWebsiteUrl, venueTypeLabels, venueTypes } from "./venue-helpers";
@@ -668,6 +669,7 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 					{phoneLink && <a href={`tel:${phoneLink}`}>Call venue</a>}
 					{!isAnchor && <NearbyButton venue={venue} disabled={loading} onFind={(target) => void searchNear(target, categoryType)} />}
 				</div>
+				<VenueMoreDetails venue={venue} />
 				<ClaimVenueLink venue={venue} />
 				{shareId && (
 					<div className="venue-actions">

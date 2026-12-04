@@ -23,6 +23,8 @@ import { partyRoutes } from "./routes/parties.ts";
 import { santaRoutes } from "./routes/santa.ts";
 import { searchRoutes } from "./routes/searches.ts";
 import { venueRoutes } from "./routes/venues.ts";
+import { venueDetailsRoutes } from "./routes/venue-details.ts";
+import { venuePriceRoutes } from "./routes/venue-prices.ts";
 
 export type { AppEnv, WorkerBindings } from "./types.ts";
 
@@ -59,6 +61,7 @@ app.use("/api/*", async (c, next) => {
 const routeModules: ReadonlyArray<readonly [string, Hono<AppEnv>]> = [
 	["/api", locationRoutes], // /api/suggest, /api/geocode
 	["/api/interpret", interpretRoutes],
+	["/api/venues/details", venueDetailsRoutes], // "More about this venue" (free sources, cached)
 	["/api/venues", venueRoutes],
 	["/api/searches", searchRoutes],
 	["/api/auth", authRoutes], // magic-link sign-in, sessions, account
@@ -72,6 +75,7 @@ const routeModules: ReadonlyArray<readonly [string, Hono<AppEnv>]> = [
 	["/api/parties/:partyId/santa", santaRoutes],
 	["/api/parties/:partyId/dates", dateRoutes],
 	["/api/parties/:partyId/awards", awardRoutes],
+	["/api/parties/:partyId/venue-prices", venuePriceRoutes], // organiser price-per-head reports
 ];
 
 for (const [path, routes] of routeModules) app.route(path, routes);
