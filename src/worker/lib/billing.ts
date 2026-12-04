@@ -320,14 +320,11 @@ async function refundLatestInvoice(config: StripeConfig, subscription: StripeSub
 			{ idempotencyKey: `refund-${subscription.id}` });
 		return "refunded";
 	} catch (error) {
+		// A retry after the idempotency key expired (24 h) finds the charge already refunded.
+		if (error instanceof StripeError && error.code === "charge_already_refunded") return "refunded";
 		console.error("billing: refund failed", error instanceof StripeError ? error.status : "", error instanceof StripeError ? error.code ?? "" : "");
 		return "failed";
 	}
-}
-
-async function cancelAndRefund(config: StripeConfig, subscriptionId: string): Promise<{ subscription: StripeSubscription; refund: RefundStatus }> {
-	const subscription = await cancelNow(config, subscriptionId);
-	return { subscription, refund: await refundLatestInvoice(config, subscription) };
 }
 
 /* ----- Checkout and portal ----- */
@@ -419,6 +416,8 @@ export async function startCheckout(c: Context<AppEnv>, venue: VenueRow, user: S
 	try {
 		session = await stripeRequest<StripeCheckoutSession>(config, "POST", "/checkout/sessions", {
 			mode: "subscription",
+			// Cards only (no bank debits or wallets with delayed confirmation): payment is known at once.
+			payment_method_types: ["card"],
 			customer: customerId,
 			line_items: [{ price: priceId, quantity: 1 }],
 			client_reference_id: id,
@@ -475,31 +474,27 @@ export type SyncResult = "synced" | "ignored" | "cancelled" | "duplicate";
  */
 export async function syncSubscription(db: D1Database, config: StripeConfig, subscriptionId: string, checkout?: CheckoutRow): Promise<SyncResult> {
 	if (!/^sub_\w{1,250}$/.test(subscriptionId)) return "ignored";
-	let subscription = await stripeRequest<StripeSubscription>(config, "GET", `/subscriptions/${encodeURIComponent(subscriptionId)}`);
+	const subscription = await stripeRequest<StripeSubscription>(config, "GET", `/subscriptions/${encodeURIComponent(subscriptionId)}`);
 	const customerId = idOf(subscription.customer);
 	const now = Date.now();
 	const mode = listingMode(config);
-	const existing = await db.prepare("SELECT id, venue_id, user_id, stripe_customer_id, ended_reason FROM venue_subscriptions WHERE stripe_subscription_id = ?")
-		.bind(subscription.id).first<{ id: string; venue_id: string | null; user_id: string | null; stripe_customer_id: string; ended_reason: SubscriptionEndedReason | null }>();
+	const findRow = () => db.prepare(`SELECT id, venue_id, user_id, stripe_customer_id, ended_reason, refund_status FROM venue_subscriptions
+		WHERE stripe_subscription_id = ?`).bind(subscription.id).first<SubscriptionRow>();
+	const existing = await findRow();
 
 	if (existing) {
 		if (existing.stripe_customer_id !== customerId) {
 			console.warn("billing: subscription customer changed; ignored");
 			return "ignored";
 		}
-		let extra: { endedReason?: SubscriptionEndedReason; refund?: RefundStatus } = {};
-		if (existing.user_id === null && !isEnded(subscription.status)) {
-			// The payer's account was deleted while this was being set up: nobody can use or manage it.
-			const cancelled = await cancelAndRefund(config, subscription.id);
-			subscription = cancelled.subscription;
-			extra = { endedReason: "payer_gone", refund: cancelled.refund };
+		let reason = existing.ended_reason === "duplicate" || existing.ended_reason === "payer_gone" ? existing.ended_reason : null;
+		if (!reason && existing.user_id === null && !isEnded(subscription.status)) {
+			// The payer's account was deleted while this was being set up: nobody can use or manage it. The
+			// label is stored BEFORE calling Stripe, so a failure part-way keeps it and the retry finishes.
+			reason = "payer_gone";
+			await db.prepare("UPDATE venue_subscriptions SET ended_reason = 'payer_gone' WHERE id = ? AND ended_reason IS NULL").bind(existing.id).run();
 		}
-		await db.batch([
-			updateRowStatement(db, existing.id, subscription, now, extra),
-			...(existing.venue_id ? [recomputeListingStatement(db, existing.venue_id, mode, now)] : []),
-		]);
-		if (extra.endedReason) return "cancelled";
-		return existing.ended_reason === "duplicate" ? "duplicate" : "synced";
+		return applyStripeState(db, config, existing, subscription, reason, mode, now);
 	}
 
 	let link = checkout;
@@ -513,17 +508,12 @@ export async function syncSubscription(db: D1Database, config: StripeConfig, sub
 		return "ignored";
 	}
 	let endedReason: SubscriptionEndedReason | null = null;
-	let refund: RefundStatus | null = null;
 	if (!isEnded(subscription.status)) {
 		if (!link.user_id || !link.venue_id) endedReason = "payer_gone";
 		else if (await hasCurrentSubscription(db, link.venue_id, link.livemode, subscription.id)) endedReason = "duplicate";
-		if (endedReason) {
-			console.warn(`billing: cancelling and refunding a subscription (${endedReason})`);
-			const cancelled = await cancelAndRefund(config, subscription.id);
-			subscription = cancelled.subscription;
-			refund = cancelled.refund;
-		}
 	}
+	// The row (with its label) is stored first; cancelling and refunding follow in applyStripeState, so a
+	// Stripe failure part-way leaves a labelled row that the retry (the existing-row path) finishes.
 	const values = subscriptionValues(subscription);
 	await db.batch([
 		db.prepare(`INSERT INTO venue_subscriptions (id, venue_id, user_id, livemode, stripe_customer_id, stripe_subscription_id, status,
@@ -535,12 +525,46 @@ export async function syncSubscription(db: D1Database, config: StripeConfig, sub
 				refund_status = COALESCE(excluded.refund_status, venue_subscriptions.refund_status), updated_at = excluded.updated_at
 			WHERE venue_subscriptions.status NOT IN ${ENDED_SQL}`)
 			.bind(crypto.randomUUID(), link.venue_id, link.user_id, link.livemode, link.stripe_customer_id, subscription.id, values.status,
-				values.currentPeriodEnd, values.cancelAtPeriodEnd, values.entitledUntil, endedReason, refund, now, now),
+				values.currentPeriodEnd, values.cancelAtPeriodEnd, values.entitledUntil, endedReason, null, now, now),
 		db.prepare("UPDATE billing_checkouts SET status = 'complete', stripe_subscription_id = ? WHERE id = ?").bind(subscription.id, link.id),
-		...(link.venue_id ? [recomputeListingStatement(db, link.venue_id, mode, now)] : []),
+		...(link.venue_id && !endedReason ? [recomputeListingStatement(db, link.venue_id, mode, now)] : []),
 	]);
-	if (endedReason === "duplicate") return "duplicate";
-	return endedReason ? "cancelled" : "synced";
+	if (!endedReason) return "synced";
+	const row = await findRow();
+	return row ? applyStripeState(db, config, row, subscription, endedReason, mode, now) : "ignored";
+}
+
+interface SubscriptionRow {
+	id: string;
+	venue_id: string | null;
+	user_id: string | null;
+	stripe_customer_id: string;
+	ended_reason: SubscriptionEndedReason | null;
+	refund_status: RefundStatus | null;
+}
+
+/**
+ * Stores Stripe's state on our row. For a subscription WE end (`reason` duplicate / payer_gone) it first
+ * cancels it (if still running) and refunds its latest invoice once (idempotent per subscription; an
+ * already-refunded charge counts as refunded) — so a retry after any failure completes the job.
+ */
+async function applyStripeState(db: D1Database, config: StripeConfig, row: SubscriptionRow, subscription: StripeSubscription,
+	reason: SubscriptionEndedReason | null, mode: number, now: number): Promise<SyncResult> {
+	let refund: RefundStatus | null = null;
+	if (reason === "duplicate" || reason === "payer_gone") {
+		if (!isEnded(subscription.status)) {
+			console.warn(`billing: cancelling and refunding a subscription (${reason})`);
+			subscription = await cancelNow(config, subscription.id);
+		}
+		if (row.refund_status === null) refund = await refundLatestInvoice(config, subscription);
+	}
+	await db.batch([
+		updateRowStatement(db, row.id, subscription, now),
+		...(refund ? [db.prepare("UPDATE venue_subscriptions SET refund_status = ? WHERE id = ? AND refund_status IS NULL").bind(refund, row.id)] : []),
+		...(row.venue_id ? [recomputeListingStatement(db, row.venue_id, mode, now)] : []),
+	]);
+	if (reason === "duplicate") return "duplicate";
+	return reason === "payer_gone" ? "cancelled" : "synced";
 }
 
 /** A completed Checkout Session: links its subscription to the venue of OUR checkout row. */
@@ -736,6 +760,10 @@ export async function cancelBillingForAccountDeletion(c: Context<AppEnv>, userId
 		} catch (error) {
 			if (!(error instanceof StripeError && error.status === 404)) throw failed(error, "customer delete");
 		}
+		// Forget it here too (in the same batch), so an account deletion that aborts after this point never
+		// keeps a deleted Stripe customer id: the next checkout creates a fresh customer.
+		statements.push(db.prepare("DELETE FROM billing_customers WHERE user_id = ? AND livemode = ? AND stripe_customer_id = ?")
+			.bind(userId, livemode, customer.stripe_customer_id));
 	}
 	for (const venueId of venues) statements.push(recomputeListingStatement(db, venueId, listingMode(config), now));
 	await db.batch(statements);
@@ -779,7 +807,8 @@ export async function billingOverview(c: Context<AppEnv>, user: SessionUser): Pr
 			cancelAtPeriodEnd: row.cancel_at_period_end === 1,
 			paidByYou: row.user_id === user.id,
 			paidByCurrentManager: row.payer_manages === 1,
-			endingReason: row.ended_reason === "comped" || row.ended_reason === "rejected" ? row.ended_reason : null,
+			// Only while it is actually set to end: if renewal is turned back on later, the label no longer applies.
+			endingReason: row.cancel_at_period_end === 1 && (row.ended_reason === "comped" || row.ended_reason === "rejected") ? row.ended_reason : null,
 		})),
 	};
 }

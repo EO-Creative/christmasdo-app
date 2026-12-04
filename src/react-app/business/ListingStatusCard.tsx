@@ -30,9 +30,12 @@ function describe(venue: ManagedVenueDto, subscription: VenueSubscriptionDto | u
 					? {
 						state: end ? `Cancels on ${longDate(end)}` : "Cancelling",
 						tone: "pill pill-gold",
+						// Christmas Do ended it (comp / rejection): never invite turning renewal back on.
 						detail: subscription.endingReason === "rejected"
 							? "This venue wasn’t approved, so the listing won’t renew. You won’t be charged again."
-							: "Your listing ends then. You can turn renewal back on in Manage billing.",
+							: subscription.endingReason === "comped"
+								? "Christmas Do now lists this venue for free, so the listing won’t renew. You won’t be charged again."
+								: "Your listing ends then. You can turn renewal back on in Manage billing.",
 					}
 					: { state: "Listed", tone: "pill pill-primary", detail: end ? `${price}, renews on ${longDate(end)}.` : `${price}.` };
 			case "past_due":
@@ -99,7 +102,7 @@ export function ListingStatusCard({ venue, billing }: { venue: ManagedVenueDto; 
 						? "Your profile will show in search once our team has reviewed the venue and it’s listed."
 						: "Your profile is saved but hidden from search until the venue is listed."}
 			</p>
-			{subscription?.paidByYou && subscription.endingReason === "comped" && (
+			{subscription?.paidByYou && subscription.cancelAtPeriodEnd && subscription.endingReason === "comped" && (
 				<p className="business-listing-detail">
 					Christmas Do now lists this venue for free, so your subscription won’t renew
 					{subscription.currentPeriodEnd ? ` after ${longDate(subscription.currentPeriodEnd)}` : ""}. You won’t be charged again.

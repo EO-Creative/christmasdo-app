@@ -829,3 +829,98 @@ test("a new owner after a transfer sees who pays, has no billing to open, and ca
 		assert.equal((await call(DB, "POST", `/api/billing/venues/${venueId}/checkout`, { cookie: newOwner })).status, 200);
 	});
 });
+
+/* ----- Follow-ups ----- */
+
+test("checkout is card-only", async () => {
+	const DB = createTestD1();
+	const stripe = fakeStripe();
+	await stripe.run(async () => {
+		const cookie = await signIn(DB, "owner@kingsarms.co.uk");
+		const venueId = insertVenue(DB, { ownerEmail: "owner@kingsarms.co.uk" });
+		await call(DB, "POST", `/api/billing/venues/${venueId}/checkout`, { cookie });
+		const [session] = stripe.state.calls.filter((item) => item.method === "POST" && item.path === "/checkout/sessions");
+		assert.deepEqual(Object.values(session.body.payment_method_types), ["card"]);
+	});
+});
+
+test("a duplicate's label survives a failed cancel; the retry cancels and refunds it", async () => {
+	const DB = createTestD1();
+	const stripe = fakeStripe();
+	await stripe.run(async () => {
+		const { venueId } = await subscribedVenue(DB, stripe);
+		const checkoutId = crypto.randomUUID();
+		const customer = DB.sqlite.prepare("SELECT stripe_customer_id FROM billing_customers").get().stripe_customer_id;
+		DB.sqlite.prepare(`INSERT INTO billing_checkouts (id, venue_id, user_id, livemode, stripe_customer_id, stripe_session_id, status, expires_at, created_at)
+			VALUES (?, ?, ?, 0, ?, 'cs_second', 'expired', ?, ?)`).run(checkoutId, venueId, userId(DB, "owner@kingsarms.co.uk"), customer, Date.now(), Date.now());
+		stripe.state.sessions.set("cs_second", { id: "cs_second", mode: "subscription", status: "open", customer, subscription_data: { metadata: { checkout_id: checkoutId } } });
+		const second = stripe.complete("cs_second");
+		const event = stripeEvent("checkout.session.completed", stripe.state.sessions.get("cs_second"));
+
+		stripe.state.failWhen = (method, path) => method === "DELETE" && path.startsWith("/subscriptions/");
+		assert.equal((await postWebhook(DB, event)).status, 500);
+		const labelled = DB.sqlite.prepare("SELECT status, ended_reason, refund_status FROM venue_subscriptions WHERE stripe_subscription_id = ?").get(second.id);
+		assert.deepEqual({ ...labelled }, { status: "active", ended_reason: "duplicate", refund_status: null }, "labelled before Stripe was called");
+
+		stripe.state.failWhen = undefined;
+		assert.equal((await postWebhook(DB, event)).data.result, "duplicate");
+		const done = DB.sqlite.prepare("SELECT status, ended_reason, refund_status FROM venue_subscriptions WHERE stripe_subscription_id = ?").get(second.id);
+		assert.deepEqual({ ...done }, { status: "canceled", ended_reason: "duplicate", refund_status: "refunded" });
+		assert.equal(stripe.state.refunds.length, 1);
+		// Later events don't refund again.
+		await postWebhook(DB, stripeEvent("customer.subscription.deleted", second));
+		assert.equal(stripe.callsTo("POST", "/refunds").length, 1);
+		assert.equal(venue(DB, venueId).listing_status, "active");
+	});
+});
+
+test("an already-refunded charge counts as refunded on a late retry", async () => {
+	const DB = createTestD1();
+	const stripe = fakeStripe();
+	await stripe.run(async () => {
+		const cookie = await signIn(DB, "owner@kingsarms.co.uk");
+		const venueId = insertVenue(DB, { ownerEmail: "owner@kingsarms.co.uk" });
+		await call(DB, "POST", `/api/billing/venues/${venueId}/checkout`, { cookie });
+		const session = [...stripe.state.sessions.values()][0];
+		stripe.complete(session.id);
+		DB.sqlite.prepare("UPDATE billing_checkouts SET user_id = NULL").run();
+		const original = stripe.handle;
+		globalThis.fetch = async (input, init) => (new URL(String(input)).pathname === "/v1/refunds"
+			? Response.json({ error: { message: "Charge has already been refunded.", type: "invalid_request_error", code: "charge_already_refunded" } }, { status: 400 })
+			: original(input, init));
+		await postWebhook(DB, stripeEvent("checkout.session.completed", session));
+		assert.equal(DB.sqlite.prepare("SELECT refund_status FROM venue_subscriptions").get().refund_status, "refunded");
+	});
+});
+
+test("an account deletion that aborts after Stripe never keeps the deleted customer id", async () => {
+	const DB = createTestD1();
+	const stripe = fakeStripe();
+	await stripe.run(async () => {
+		const { cookie } = await subscribedVenue(DB, stripe);
+		// Make the final deletion batch fail after billing has been dealt with.
+		DB.sqlite.exec("CREATE TRIGGER test_block_user_delete BEFORE DELETE ON users BEGIN SELECT RAISE(ABORT, 'blocked for the test'); END;");
+		assert.equal((await call(DB, "DELETE", "/api/auth/me", { cookie })).status, 500);
+		assert.equal(stripe.state.customers.size, 0, "the Stripe customer was deleted");
+		assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM billing_customers").get().n, 0, "and forgotten here");
+		// The account still exists; its next checkout gets a fresh customer.
+		const venueId = insertVenue(DB, { ownerEmail: "owner@kingsarms.co.uk", name: "Another" });
+		assert.equal((await call(DB, "POST", `/api/billing/venues/${venueId}/checkout`, { cookie })).status, 200);
+		assert.equal(stripe.callsTo("POST", "/customers").length, 2);
+	});
+});
+
+test("the comp label only shows while the subscription is actually set to end", async () => {
+	const DB = createTestD1();
+	const stripe = fakeStripe();
+	await stripe.run(async () => {
+		const { venueId, subscription, cookie } = await subscribedVenue(DB, stripe);
+		const admin = await makeAdmin(DB);
+		await call(DB, "POST", `/api/admin/venues/${venueId}/comp`, { cookie: admin, body: { comped: true, cancelSubscription: true } });
+		assert.equal((await call(DB, "GET", "/api/billing", { cookie })).data.subscriptions[0].endingReason, "comped");
+		subscription.cancel_at_period_end = false; // the payer turned renewal back on in the portal
+		await postWebhook(DB, stripeEvent("customer.subscription.updated", subscription));
+		const mine = (await call(DB, "GET", "/api/billing", { cookie })).data.subscriptions[0];
+		assert.deepEqual({ cancelAtPeriodEnd: mine.cancelAtPeriodEnd, endingReason: mine.endingReason }, { cancelAtPeriodEnd: false, endingReason: null });
+	});
+});
