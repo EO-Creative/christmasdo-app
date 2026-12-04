@@ -8,9 +8,9 @@ import { formatTimestamp } from "../lib/format";
 import { useDocumentTitle } from "../lib/hooks";
 import {
 	assignVenueOwner, compVenue, decideClaim, fetchAdminQueue, fetchAdminVenues, fetchBusinessMe, fetchSiteAdmins, grantSiteAdmin, reviewVenue,
-	revokeSiteAdmin, type AdminQueue, type ManagedVenueDto, type RoleAuditEntry, type SiteAdmin,
+	revokeSiteAdmin, type AdminQueue, type AdminVenue, type ManagedVenueDto, type RoleAuditEntry, type SiteAdmin,
 } from "./business-api";
-import { claimMethodLabel, reviewReasonLabel, venueStatusLabel, venueStatusPillClass } from "./venue-labels";
+import { claimMethodLabel, reviewReasonLabel, subscriptionStatusLabel, venueStatusLabel, venueStatusPillClass } from "./venue-labels";
 import "./business.css";
 
 /** `/business/admin` — site admins: claim and new-venue review, listing comps, site admin roles. */
@@ -170,7 +170,7 @@ function ReviewQueue() {
 function VenueSearch() {
 	const id = useId();
 	const [query, setQuery] = useState("");
-	const [venues, setVenues] = useState<{ ownerEmail: string | null; venue: ManagedVenueDto }[]>();
+	const [venues, setVenues] = useState<AdminVenue[]>();
 	const [error, setError] = useState("");
 
 	const search = useCallback((text: string) => {
@@ -198,7 +198,7 @@ function VenueSearch() {
 			{error && <p className="alert alert-error" role="alert">{error}</p>}
 			{venues && venues.length === 0 && <p className="business-muted">No venues found.</p>}
 			<ul className="business-admin-list">
-				{venues?.map(({ venue, ownerEmail }) => (
+				{venues?.map(({ venue, ownerEmail, billing }) => (
 					<li key={venue.id} className="business-admin-item">
 						<div className="business-venue-head">
 							<VenueSummary venue={venue} />
@@ -209,6 +209,7 @@ function VenueSearch() {
 							{venue.listing.live ? " (live in search)" : ""}
 							{venue.review.changedSinceReview ? ` · edited since last review (${formatTimestamp(venue.updatedAt)})` : ""}
 						</p>
+						<p className="business-muted">{adminBillingLine(billing)}</p>
 						<AssignOwner venue={venue} onAssigned={() => search(query.trim())} />
 						<label className="business-checkbox">
 							<input type="checkbox" checked={venue.listing.status === "comped"} onChange={() => toggleComp(venue)} />
@@ -219,6 +220,18 @@ function VenueSearch() {
 			</ul>
 		</section>
 	);
+}
+
+/** "Billing: active, renews Fri 18 Dec · paid by x@y (no longer manages it) · test mode". */
+function adminBillingLine(billing: AdminVenue["billing"]): string {
+	if (!billing) return "Billing: never subscribed";
+	const parts = [`Billing: ${subscriptionStatusLabel[billing.status]}`];
+	if (billing.currentPeriodEnd && !["canceled", "incomplete_expired"].includes(billing.status)) {
+		parts[0] += `, ${billing.cancelAtPeriodEnd ? "ends" : "renews"} ${formatTimestamp(billing.currentPeriodEnd)}`;
+	}
+	parts.push(billing.payerEmail ? `paid by ${billing.payerEmail}${billing.payerManagesVenue ? "" : " (no longer manages it)"}` : "payer's account deleted");
+	if (billing.testMode) parts.push("test mode");
+	return parts.join(" · ");
 }
 
 function AssignOwner({ venue, onAssigned }: { venue: ManagedVenueDto; onAssigned: () => void }) {

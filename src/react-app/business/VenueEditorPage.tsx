@@ -4,7 +4,9 @@ import { useAuth } from "../auth/auth-context";
 import { Link } from "../components/Link";
 import { ApiRequestError, errorMessage } from "../lib/api";
 import { useDocumentTitle } from "../lib/hooks";
-import { fetchManagedVenue, resubmitVenue, updateVenue, type ManagedVenueDto } from "./business-api";
+import {
+	fetchBilling, fetchManagedVenue, resubmitVenue, syncCheckout, updateVenue, type BillingOverviewDto, type ManagedVenueDto,
+} from "./business-api";
 import { ListingStatusCard } from "./ListingStatusCard";
 import { draftFromVenue, fieldsFromDraft, type ProfileDraft } from "./profile-draft";
 import { venueStatusLabel, venueStatusPillClass } from "./venue-labels";
@@ -21,6 +23,34 @@ export function VenueEditorPage({ venueId }: { venueId: string }) {
 	const [saved, setSaved] = useState("");
 	const [busy, setBusy] = useState(false);
 	useDocumentTitle(venue ? `${venue.name} · Christmas Do for venues` : "Your venue · Christmas Do");
+
+	// Billing: the listing's subscription, and the return from Stripe Checkout (?billing=success|cancelled).
+	const [billing, setBilling] = useState<BillingOverviewDto>();
+	const [billingNotice, setBillingNotice] = useState<{ kind: "success" | "info"; text: string }>();
+	const [{ returned, sessionId }] = useState(() => {
+		const params = new URLSearchParams(window.location.search);
+		return { returned: params.get("billing"), sessionId: params.get("session_id") };
+	});
+	useEffect(() => {
+		if (!user) return;
+		let cancelled = false;
+		if (returned) window.history.replaceState(window.history.state, "", window.location.pathname);
+		(async () => {
+			if (returned === "cancelled") setBillingNotice({ kind: "info", text: "Payment cancelled. You haven’t been charged." });
+			if (returned === "success" && sessionId) {
+				const status = await syncCheckout(sessionId).then((result) => result.status).catch(() => "open" as const);
+				if (cancelled) return;
+				setBillingNotice(status === "complete"
+					? { kind: "success", text: "Thank you! Your listing is paid for." }
+					: { kind: "info", text: "Thank you! Your payment is being confirmed; your listing updates in a minute." });
+				const { venue: refreshed } = await fetchManagedVenue(venueId).catch(() => ({ venue: undefined }));
+				if (!cancelled && refreshed) setVenue(refreshed);
+			}
+			const overview = await fetchBilling().catch(() => undefined);
+			if (!cancelled) setBilling(overview);
+		})();
+		return () => { cancelled = true; };
+	}, [user, venueId, returned, sessionId]);
 
 	useEffect(() => {
 		if (!user) return;
@@ -111,7 +141,10 @@ export function VenueEditorPage({ venueId }: { venueId: string }) {
 					<button type="button" className="btn btn-secondary btn-sm" onClick={resubmit}>Send for review again</button>
 				</div>
 			)}
-			<ListingStatusCard venue={venue} />
+			<div role="status" aria-live="polite">
+				{billingNotice && <p className={`alert ${billingNotice.kind === "success" ? "alert-success" : "alert-info"}`}>{billingNotice.text}</p>}
+			</div>
+			<ListingStatusCard venue={venue} billing={billing} />
 			<form className="card stack" onSubmit={save}>
 				<h2>Profile</h2>
 				{venue.sourceKey && <p className="field-hint">The venue’s location comes from map data. Search results keep the map’s name and address; your profile adds to them.</p>}

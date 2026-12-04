@@ -6,7 +6,7 @@ import { Link } from "../components/Link";
 import { errorMessage } from "../lib/api";
 import { formatMoney } from "../lib/format";
 import { useDocumentTitle } from "../lib/hooks";
-import { fetchBusinessMe, type BusinessMe } from "./business-api";
+import { fetchBilling, fetchBusinessMe, openBillingPortal, type BillingOverviewDto, type BusinessMe } from "./business-api";
 import { ListingStatusCard } from "./ListingStatusCard";
 import { claimStatusLabel, venueEditorHref, venueStatusLabel, venueStatusPillClass } from "./venue-labels";
 import "./business.css";
@@ -40,6 +40,11 @@ export function BusinessPage() {
 					<h2 id="business-price-heading">Listing</h2>
 					<p className="business-price"><span className="business-price-amount">{price}</span> per venue per month</p>
 					<p className="card-lead">Claiming and editing your profile are free. Your profile shows in search while your listing is active.</p>
+					<p className="business-muted">
+						Pay monthly by card through Stripe, one listing per venue. Cancel any time from “Manage billing”: your listing
+						runs to the end of the month you’ve paid for. You can start while our team reviews your venue; it shows in
+						search once approved.
+					</p>
 				</section>
 			</div>
 
@@ -60,19 +65,36 @@ export function BusinessPage() {
 
 function YourVenues() {
 	const [data, setData] = useState<BusinessMe>();
+	const [billing, setBilling] = useState<BillingOverviewDto>();
 	const [error, setError] = useState("");
+	const [portalError, setPortalError] = useState("");
+	const [opening, setOpening] = useState(false);
 
 	useEffect(() => {
 		let cancelled = false;
 		fetchBusinessMe()
 			.then((result) => { if (!cancelled) setData(result); })
 			.catch((caught) => { if (!cancelled) setError(errorMessage(caught, "Could not load your venues.")); });
+		fetchBilling().then((result) => { if (!cancelled) setBilling(result); }).catch(() => undefined);
 		return () => { cancelled = true; };
 	}, []);
+
+	const manageBilling = async () => {
+		setOpening(true);
+		setPortalError("");
+		try {
+			window.location.assign((await openBillingPortal()).url);
+		} catch (caught) {
+			setPortalError(errorMessage(caught, "Could not open billing. Please try again."));
+			setOpening(false);
+		}
+	};
 
 	if (error) return <p className="alert alert-error" role="alert">{error}</p>;
 	if (!data) return <p className="loading-card" role="status">Loading your venues…</p>;
 	const pendingClaims = data.claims.filter((claim) => claim.status !== "approved");
+	// Listings this account still pays for although it no longer manages the venue.
+	const paidElsewhere = billing?.subscriptions.filter((item) => item.paidByYou && !data.venues.some((venue) => venue.id === item.venueId)) ?? [];
 	return (
 		<section className="business-yours" aria-labelledby="business-yours-heading">
 			<div className="business-yours-header">
@@ -80,9 +102,21 @@ function YourVenues() {
 				<div className="cluster">
 					<Link to="/venues" className="btn btn-secondary btn-sm">Find your venue</Link>
 					<Link to="/business/venues/new" className="btn btn-primary btn-sm">Add a new venue</Link>
+					{billing?.configured && billing.hasBillingAccount && (
+						<button type="button" className="btn btn-secondary btn-sm" disabled={opening} onClick={() => void manageBilling()}>
+							{opening ? "Opening…" : "Manage billing"}
+						</button>
+					)}
 					{data.isSiteAdmin && <Link to="/business/admin" className="btn btn-ghost btn-sm">Site admin</Link>}
 				</div>
 			</div>
+			<div role="alert">{portalError && <p className="alert alert-error">{portalError}</p>}</div>
+			{paidElsewhere.length > 0 && (
+				<p className="alert alert-info">
+					You still pay for {paidElsewhere.map((item) => item.venueName ?? "a venue").join(", ")}, which you no longer manage.
+					Use “Manage billing” to cancel if you no longer want to.
+				</p>
+			)}
 			{data.venues.length === 0 && (
 				<div className="card empty-state">
 					<p className="empty-state-icon" aria-hidden="true">🏠</p>
@@ -99,7 +133,7 @@ function YourVenues() {
 							</div>
 							<span className={venueStatusPillClass(venue.status)}>{venueStatusLabel[venue.status]}</span>
 						</div>
-						<ListingStatusCard venue={venue} />
+						<ListingStatusCard venue={venue} billing={billing} />
 						<Link to={venueEditorHref(venue.id)} className="btn btn-secondary btn-sm">Edit profile</Link>
 					</li>
 				))}

@@ -1,3 +1,4 @@
+import type { SubscriptionStatus } from "../../shared/venue-billing.ts";
 import type { VenueClaimMethod, VenueClaimStatus, VenueReviewReason, VenueStatus } from "../../shared/venue-profile.ts";
 
 /** Why a venue is in the admin review queue. */
@@ -27,6 +28,18 @@ export const claimStatusLabel: Record<VenueClaimStatus, string> = {
 	pending: "Waiting for review",
 	approved: "Approved",
 	rejected: "Not approved",
+};
+
+/** Stripe subscription statuses in plain words (site admin view). */
+export const subscriptionStatusLabel: Record<SubscriptionStatus, string> = {
+	incomplete: "payment not finished",
+	incomplete_expired: "payment abandoned",
+	trialing: "trial",
+	active: "active",
+	past_due: "payment failing",
+	canceled: "cancelled",
+	unpaid: "unpaid",
+	paused: "paused",
 };
 
 export function venueStatusPillClass(status: VenueStatus): string {

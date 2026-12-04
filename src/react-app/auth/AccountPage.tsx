@@ -209,7 +209,7 @@ function DeleteAccountCard() {
 				<>
 					<p className="card-lead">
 						Your email and sign-ins are removed. You stay in the parties you joined under the same name, but other
-						devices will no longer recognise you.
+						devices will no longer recognise you. Any venue listings you pay for are cancelled straight away.
 					</p>
 					<div className="field">
 						<label htmlFor={`${id}-confirm`}>Type <strong>delete</strong> to confirm</label>

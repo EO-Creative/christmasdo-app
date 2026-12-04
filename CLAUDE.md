@@ -24,7 +24,7 @@ src/shared/                       code used by both Worker and client (search-in
                                   venue-domain.ts email-domain verification; venue-profile.ts limits/categories/DTOs)
 src/worker/
   index.ts                        entry: mounts route modules from ONE list (routeModules)
-  types.ts                        AppEnv / WorkerBindings (DB, AI, GEOAPIFY_API_KEY)
+  types.ts                        AppEnv / WorkerBindings (DB, AI, GEOAPIFY_API_KEY, STRIPE_* secrets)
   lib/http.ts                     apiError(), requireDb(), readJsonObject(), rejectUnknownKeys(), noStore()
   lib/validation.ts               isRecord, isValidUuid, requiredText/optionalText, date/time/lat/lon checks
   lib/party-auth.ts               requireParty/requireAdmin/getMember/requireMember/isAdmin, token hashing
@@ -39,10 +39,13 @@ src/worker/
   lib/venue-places.ts             fetchPlaceDetails()/fetchPlaceProperties(): trusted Geoapify Place Details for one place
   lib/venue-details.ts, lib/venue-web.ts   "More about this venue" enrichment (see below); safe page fetching
   lib/site-roles.ts               isSiteAdmin/requireSiteAdmin (user_roles), roleAuditStatement()
+  lib/billing.ts, lib/stripe.ts   venue listing billing (Stripe Checkout/portal/webhook), see "Venue listing billing"
   routes/                         one Hono sub-app per area: auth, locations, interpret, venues, searches, parties,
-                                  business (/api/business: venue claims/profiles), admin (/api/admin: site admins)
+                                  business (/api/business: venue claims/profiles), admin (/api/admin: site admins),
+                                  billing (/api/billing + /api/stripe/webhook)
   test-support/sqlite-d1.mjs      D1 adapter on node:sqlite for tests (all migrations applied)
   test-support/auth.mjs           callApi(), signIn(), fakeEmail(), makeLegacyParty() for tests
+  test-support/stripe.mjs         fakeStripe() (no network), stripeEvent(), postWebhook() signed like Stripe
 src/react-app/
   App.tsx                         shell + route switch; lib/router.ts is the tiny router
   index.css                       DESIGN TOKENS (colours, type, spacing, radii, shadows; light + dark)
@@ -57,7 +60,8 @@ src/react-app/
                                   VenueProfileBits (verified profile on result cards, "Is this your venue?"),
                                   VenueMoreDetails (lazy "More about this venue" panel + organiser price report)
   business/                       /business pages: BusinessPage, ClaimVenuePage, NewVenuePage, VenueEditorPage,
-                                  BusinessAdminPage, ListingStatusCard (billing placeholder), business-api.ts
+                                  BusinessAdminPage, ListingStatusCard (listing state + Start listing/Manage billing),
+                                  business-api.ts
 ```
 
 ### Routes
@@ -108,6 +112,7 @@ Cloudflare serves `index.html` for unknown navigation paths (`not_found_handling
 - **CSRF**: every non-GET `/api/*` request with an `Origin` header must come from this origin or
   https://christmasdo.app, a `Sec-Fetch-Site` header must be `same-origin`/`none`, and any body must be
   `Content-Type: application/json` (415 otherwise) — index.ts middleware. Tests that post bodies must set it.
+  The one exemption is `POST /api/stripe/webhook` (exact path; authenticated by its Stripe signature).
 - Member resolution lives in ONE place: `resolveMember(db, partyId, userId, browserId)` (party-auth.ts),
   used by `getMember` and shortlist votes.
 - **Browser id**: random UUID in localStorage `christmasdo-voter-id` (`getBrowserId()`), sent as
@@ -165,10 +170,8 @@ Cloudflare serves `index.html` for unknown navigation paths (`not_found_handling
   Admins see `review.reason` in the queue.
 - **Live = public**: `liveVenueSql(alias)` / `isVenueLive(row)` in lib/venues.ts are the ONLY definition:
   `status = 'published'` AND (`listing_status = 'comped'` OR (`'active'` AND `listing_active_until` > now)).
-  **Billing** only writes `listing_status`/`listing_active_until` (and its own tables) and fills
-  `business/ListingStatusCard.tsx`; it must not re-implement the rule. Account deletion
-  (`venueAccountDeletion`) refuses while an owned venue has a running paid listing — billing should
-  cancel the subscription there (or extend that helper).
+  **Billing** (below) only writes `listing_status`/`listing_active_until` (and its own tables); it must
+  not re-implement the rule.
 - **Shared searches**: snapshot and shortlist venues are client-supplied, so `stripProfileFields`
   (src/shared/venue-profile.ts, `PROFILE_RESULT_KEYS`) removes every profile key on save, and
   `GET /api/searches/:id` re-applies current live profiles with `applyLiveProfiles()` (augment only).
@@ -217,6 +220,42 @@ Cloudflare serves `index.html` for unknown navigation paths (`not_found_handling
   `ChristmasDoBot/1.0 (+https://christmasdo.app)` — never add contact emails. Fetched text only, never HTML.
 - `/api/parties/:partyId/venue-prices` (organiser): GET / PUT `{ venueKey, pricePerHeadPence }` / DELETE
   `?venueKey=`; the venue must be in one of the party's recent searches; ≤ 20 per party; cascades with the party.
+
+### Venue listing billing (0017, Stripe)
+
+- £10 per venue per month (`LISTING_PRICE_PENCE_PER_MONTH`), one Stripe subscription per venue, paid by the
+  account that starts it. lib/billing.ts (rules), lib/stripe.ts (plain-fetch REST client, form encoding,
+  `Idempotency-Key` on creates, WebCrypto webhook signatures), routes/billing.ts (`/api/billing`,
+  `/api/stripe/webhook`). Secrets `STRIPE_SECRET_KEY` + `STRIPE_WEBHOOK_SECRET`; without BOTH every
+  billing endpoint answers 503 "Billing isn't set up yet" and the UI shows "coming soon" (comps still work).
+  The Price is found/created by lookup key `venue_listing_monthly_gbp_<pence>` — no dashboard product setup.
+- **Tables**: `billing_customers` (user → Stripe customer, per `livemode`), `billing_checkouts` (our row,
+  created BEFORE redirecting; one `open` per venue), `venue_subscriptions` (venue, payer `user_id`,
+  status, `current_period_end`, `cancel_at_period_end`, `entitled_until`), `stripe_events` (processed ids,
+  pruned after 30 days). Test and live mode rows are kept apart by `livemode`.
+- **Trust**: the webhook verifies `Stripe-Signature` (HMAC-SHA256 over `${t}.${rawBody}`, any v1, 5-minute
+  tolerance) and is the ONLY path exempt from the CSRF middleware (`STRIPE_WEBHOOK_PATH`, exact match).
+  A subscription is mapped to a venue only through OUR `billing_checkouts` row (metadata `checkout_id` is a
+  pointer, accepted only when the Stripe customer matches). Every event re-reads the subscription from
+  Stripe (`syncSubscription`), so replays and out-of-order delivery converge; failures answer 500 and
+  aren't recorded, so Stripe retries.
+- **Entitlement**: active/trialing/past_due → period end + 3 days' grace (no grace once set to cancel);
+  canceled → when it ended; unpaid → period end; incomplete/paused → nothing. `recomputeListingStatement`
+  sets `listing_active_until` = MAX(`entitled_until`) and `listing_status` active/inactive, never touching
+  a comp and never publishing (a venue in review may subscribe; it shows once approved).
+- **Ownership**: the subscription stays with the payer. If the payer stops managing the venue, the listing
+  continues until they cancel (they still see it in GET /api/billing and the portal; admins see the payer
+  in /api/admin/venues). The new owner can't start a second subscription meanwhile.
+- **Account deletion** cancels (immediately, no proration) every current subscription the account pays
+  for or of a venue deleted with it, and expires its open checkouts, BEFORE the deletion batch; if Stripe
+  can't be reached it answers 503 and nothing is deleted. A checkout paid after the payer or venue is gone
+  is cancelled when its webhook arrives. Rows survive with `user_id`/`venue_id` NULL.
+- **Later decisions**: Stripe Tax (extra fees; prices are a flat £10 today, no VAT line) and promotion.
+  A paid "promoted" placement would be a separate product: its own subscription rows (or a `kind` column
+  on `venue_subscriptions`) feeding a `venues.promoted_until`/`promotion_rank`, written only by billing
+  like `listing_active_until`, and read in ONE place next to `liveVenueSql` — `loadLiveProfilesNear`/
+  `mergeVenueProfiles` (lib/venues.ts) would sort promoted live venues first within the injected and
+  matched results, labelled "Promoted". Never let promotion bypass `liveVenueSql` or the capacity filter.
 
 ### API conventions
 

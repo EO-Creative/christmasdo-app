@@ -26,7 +26,7 @@
 
 - **Claim or create**: a venue signs in with the same magic-link account, then chooses “Is this your venue?” on its search result (`/business/claim`) or adds a venue that isn’t in map data (`/business/venues/new`). The claimant becomes the owner at once when the account’s email is at the venue website’s registrable domain (Public Suffix List; the website is read fresh from Geoapify Place Details, never from the client) and no other venue shares that domain; free webmail and shared website platforms never match. Other claims wait for a site admin. One owner per venue.
 - **First publish review**: a site admin approves every venue once before its profile can show in search. Changing a published venue’s name or website sends it back for review; other edits go live straight away and are flagged for admins.
-- **Profiles**: description (≤ 600 characters), seated/standing capacity, price per head range, private hire, website and phone (`/business/venues/:id`). Profile data appears on search results (with a “Verified venue” badge) only while the venue is **published and its listing is active or comped**; listing costs £10 per venue per month (billing to come; `ListingStatusCard` shows the state).
+- **Profiles**: description (≤ 600 characters), seated/standing capacity, price per head range, private hire, website and phone (`/business/venues/:id`). Profile data appears on search results (with a “Verified venue” badge) only while the venue is **published and its listing is active or comped**; listing costs £10 per venue per month, paid by card through Stripe (see [Billing](#billing-venue-listings-stripe)).
 - **Site admins** (`/business/admin`): review claims and new venues, comp listings (free), and grant or revoke the `site_admin` role. Only site admins see claimant and owner emails. Role changes are recorded in `role_audit`; the last admin can’t be removed or delete their account.
 - **Making the first site admin** (one-off, run it yourself; no code path ever grants the role). Sign in to christmasdo.app once with your address, then:
 
@@ -36,6 +36,45 @@
 
   Replace `you@example.com` with your own address. Further admins are added from `/business/admin`.
 - Photos are not supported yet.
+
+## Billing (venue listings, Stripe)
+
+A venue manager presses **Start listing — £10/month** on the venue's listing card and pays on Stripe Checkout (one subscription per venue, renewing monthly). **Manage billing** opens the Stripe customer portal (change card, cancel, invoices). A venue still in review can start paying; its profile shows in search once a site admin approves it. Paying never publishes a venue, and comped listings need no billing. Deleting an account cancels the listings it pays for straight away (no refund for the rest of the month). Until both Stripe secrets are set, the listing card says online payment is coming soon and the billing API answers 503.
+
+Nothing has to be created by hand in Stripe besides the webhook and the portal settings: the £10/month Price (and its product, "Christmas Do venue listing") is created on the first checkout and found again by its lookup key `venue_listing_monthly_gbp_1000`. Changing `LISTING_PRICE_PENCE_PER_MONTH` creates a new Price for new subscriptions; existing ones keep the old price until you move them in the Stripe dashboard. Prices are a flat £10 with no VAT line; Stripe Tax (which has its own fees) is a later decision.
+
+### Owner setup (test mode first)
+
+1. Create a Stripe account at [stripe.com](https://dashboard.stripe.com/register). You can use test mode straight away, before activating payments.
+2. In the dashboard, make sure **Test mode** is on, then **Developers → API keys**: copy the **Secret key** (`sk_test_…`).
+3. **Settings → Billing → Customer portal**: allow customers to update payment methods, view invoices and cancel subscriptions; set cancellations to **At the end of the billing period** (the app tells venues their listing runs to the end of the month they've paid for), then **Save**. Checkout works without this, but "Manage billing" answers "isn't set up yet" until it's saved.
+4. **Developers → Webhooks → Add endpoint**: endpoint URL `https://christmasdo.app/api/stripe/webhook`, and select these events:
+   `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.expired`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `customer.subscription.paused`, `customer.subscription.resumed`, `invoice.paid`, `invoice.payment_failed`.
+   Any API version works (both subscription period shapes are read). Copy the endpoint's **Signing secret** (`whsec_…`).
+5. Apply the billing migration to the remote database **before** pushing the code (see [Deploy](#deploy)): `npx wrangler d1 migrations apply christmasdo-db --remote`.
+6. Set both secrets on the Worker (each command prompts for the value):
+
+   ```bash
+   npx wrangler secret put STRIPE_SECRET_KEY       # sk_test_…
+   npx wrangler secret put STRIPE_WEBHOOK_SECRET   # whsec_…
+   ```
+
+7. Try it: sign in at `/business`, open a venue you manage, press **Start listing** and pay with the test card **4242 4242 4242 4242**, any future expiry date, any CVC and any postcode. You return to the venue page with "Thank you! Your listing is paid for." In Stripe, **Developers → Webhooks → your endpoint** should show the deliveries answered with 200. A declined card to try: 4000 0000 0000 0002. (The listing card shows a "Test mode" note while test keys are in use. Test-mode listings do make a published venue live, so they behave exactly like real ones.)
+
+Local development: put the same two values in `.dev.vars` and forward events with the [Stripe CLI](https://docs.stripe.com/stripe-cli): `stripe listen --forward-to localhost:5173/api/stripe/webhook` (it prints its own `whsec_…` to use locally).
+
+### Going live
+
+1. Activate your Stripe account (business and bank details), then switch the dashboard to **Live mode**.
+2. Repeat steps 2–4 in live mode: the live secret key (`sk_live_…`), the customer portal settings, and a new webhook endpoint with the same URL and events (it has its own signing secret).
+3. Replace both secrets: `npx wrangler secret put STRIPE_SECRET_KEY` (live key), `npx wrangler secret put STRIPE_WEBHOOK_SECRET` (live endpoint's secret). Test and live records are stored apart, so test customers are never reused with live keys.
+4. Optionally clear the test-mode records so test listings stop at once (otherwise they simply run out at the end of their test period):
+
+   ```bash
+   npx wrangler d1 execute christmasdo-db --remote --command "DELETE FROM venue_subscriptions WHERE livemode = 0; DELETE FROM billing_checkouts WHERE livemode = 0; DELETE FROM billing_customers WHERE livemode = 0; UPDATE venues SET listing_active_until = (SELECT MAX(entitled_until) FROM venue_subscriptions s WHERE s.venue_id = venues.id), listing_status = CASE WHEN listing_status = 'comped' THEN 'comped' WHEN COALESCE((SELECT MAX(entitled_until) FROM venue_subscriptions s WHERE s.venue_id = venues.id), 0) > unixepoch() * 1000 THEN 'active' ELSE 'inactive' END"
+   ```
+
+If you ever remove the secrets, checkout and the portal answer 503 again; listings already paid for stay live until their paid period (plus 3 days' grace) ends, and Stripe retries undelivered webhooks for up to 3 days.
 
 ## Party tabs
 

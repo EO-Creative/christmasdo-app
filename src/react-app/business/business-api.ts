@@ -1,8 +1,10 @@
 /** Client calls for /api/business and /api/admin (src/worker/routes/business.ts, admin.ts). */
+import type { AdminVenueBillingDto, BillingOverviewDto } from "../../shared/venue-billing.ts";
 import type { ManagedVenueDto, VenueClaimDto, VenueProfileFields } from "../../shared/venue-profile.ts";
 import { requestJson } from "../lib/api";
 
 export type { ManagedVenueDto, VenueClaimDto } from "../../shared/venue-profile.ts";
+export type { AdminVenueBillingDto, BillingOverviewDto, VenueSubscriptionDto } from "../../shared/venue-billing.ts";
 
 function jsonInit(method: string, json?: unknown): RequestInit {
 	return {
@@ -42,7 +44,26 @@ export const updateVenue = (venueId: string, body: Partial<VenueProfileFields>) 
 export const resubmitVenue = (venueId: string) =>
 	requestJson<{ venue: ManagedVenueDto }>(`/api/business/venues/${encodeURIComponent(venueId)}/submit`, jsonInit("POST"));
 
+/* ----- Billing (src/worker/routes/billing.ts) ----- */
+
+export const fetchBilling = () => requestJson<BillingOverviewDto>("/api/billing", jsonInit("GET"));
+/** The Stripe Checkout URL for a venue's listing (the caller redirects to it). */
+export const startListingCheckout = (venueId: string) =>
+	requestJson<{ url: string }>(`/api/billing/venues/${encodeURIComponent(venueId)}/checkout`, jsonInit("POST"));
+export const syncCheckout = (sessionId: string) =>
+	requestJson<{ status: "open" | "complete" | "expired" }>("/api/billing/checkouts/sync", jsonInit("POST", { sessionId }));
+/** The Stripe Billing Portal URL; returns to the venue's editor when `venueId` is given. */
+export const openBillingPortal = (venueId?: string) =>
+	requestJson<{ url: string }>("/api/billing/portal", jsonInit("POST", venueId ? { venueId } : {}));
+
 /* ----- Site admins ----- */
+
+export interface AdminVenue {
+	ownerEmail: string | null;
+	/** The venue's latest Stripe subscription (null: never subscribed). */
+	billing: AdminVenueBillingDto | null;
+	venue: ManagedVenueDto;
+}
 
 export interface AdminClaim {
 	id: string;
@@ -78,7 +99,7 @@ export interface RoleAuditEntry {
 
 export const fetchAdminQueue = () => requestJson<AdminQueue>("/api/admin/queue", jsonInit("GET"));
 export const fetchAdminVenues = (q: string) =>
-	requestJson<{ venues: { ownerEmail: string | null; venue: ManagedVenueDto }[] }>(`/api/admin/venues?q=${encodeURIComponent(q)}`, jsonInit("GET"));
+	requestJson<{ venues: AdminVenue[] }>(`/api/admin/venues?q=${encodeURIComponent(q)}`, jsonInit("GET"));
 export const decideClaim = (claimId: string, decision: "approve" | "reject", options: { transferOwnership?: boolean; overrideLimit?: boolean } = {}) =>
 	requestJson(`/api/admin/claims/${claimId}/decision`, jsonInit("POST", {
 		decision,
