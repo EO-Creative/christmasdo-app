@@ -27,7 +27,7 @@ function referenceSummary(venue: ReferenceVenue): string {
 
 function referenceOrigin(venue: ReferenceVenue): string {
 	if (venue.source === "nearby") return venue.address ? `found nearby, ${venue.address}` : "found nearby";
-	if (venue.source === "knowledge") return "not found nearby; from general knowledge";
+	if (venue.source === "knowledge") return "from general knowledge";
 	return "";
 }
 

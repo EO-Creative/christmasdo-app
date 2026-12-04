@@ -636,7 +636,7 @@ export function VenueFinder({ partyId, initialSearchId, defaultLocation, default
 		const anchorDistance = searchedAnchor && coordinates ? distanceMeters(searchedAnchor, coordinates) : undefined;
 		const distance = anchorDistance !== undefined && searchedAnchor
 			? (isAnchor ? "" : `${formatDistance(anchorDistance)} from ${searchedAnchor.name}`)
-			: typeof venue.distance === "number" ? `${(venue.distance / 1000).toFixed(1)} km from its search centre` : "";
+			: typeof venue.distance === "number" ? `${formatDistance(venue.distance)} from the search centre` : "";
 		const website = venue.tags.website ? safeWebsiteUrl(venue.tags.website) : undefined;
 		const phoneLink = venue.tags.phone?.replace(/[^\d+]/g, "");
 		const mapUrl = `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=17/${lat}/${lon}`;
