@@ -18,8 +18,8 @@ import {
 } from "./venue-details-utils";
 import "./venue-details.css";
 
-const PENDING_RETRY_MS = 2500;
-const MAX_PENDING_RETRIES = 4;
+/** While the server is still looking ("pending"), ask again with backoff: about 30 s in all. */
+const PENDING_RETRY_DELAYS_MS = [2000, 3000, 4000, 6000, 7000, 8000];
 const CC_BY_SA_URL = "https://creativecommons.org/licenses/by-sa/4.0/";
 
 type LoadState =
@@ -47,10 +47,10 @@ export function VenueMoreDetails({ venue }: { venue: Venue }) {
 		const params = new URLSearchParams({ key: venueKey, ...(placeId ? { placeId } : {}) });
 		try {
 			let data: VenueDetailsDto | undefined;
-			for (let attempt = 0; attempt <= MAX_PENDING_RETRIES; attempt += 1) {
+			for (let attempt = 0; attempt <= PENDING_RETRY_DELAYS_MS.length; attempt += 1) {
 				if (attempt > 0) {
 					await new Promise<void>((resolve, reject) => {
-						const timer = window.setTimeout(resolve, PENDING_RETRY_MS);
+						const timer = window.setTimeout(resolve, PENDING_RETRY_DELAYS_MS[attempt - 1]);
 						controller.signal.addEventListener("abort", () => {
 							window.clearTimeout(timer);
 							reject(new DOMException("Aborted", "AbortError"));
@@ -72,7 +72,8 @@ export function VenueMoreDetails({ venue }: { venue: Venue }) {
 	const toggle = () => {
 		const next = !open;
 		setOpen(next);
-		if (next && state.status === "idle") void load();
+		// First open loads; re-opening after a failure tries again.
+		if (next && (state.status === "idle" || state.status === "error")) void load();
 	};
 
 	return (
@@ -95,7 +96,7 @@ export function VenueMoreDetails({ venue }: { venue: Venue }) {
 						<button type="button" className="btn btn-secondary btn-sm" onClick={() => void load()}>Try again</button>
 					</div>
 				)}
-				{state.status === "ready" && <DetailsBody venue={venue} details={state.data} />}
+				{state.status === "ready" && <DetailsBody venue={venue} details={state.data} onRetry={() => void load()} />}
 				{open && state.status !== "idle" && <PriceReport venueKey={venueKey} />}
 			</div>
 		</div>
@@ -113,7 +114,7 @@ function DetailsSkeleton() {
 	);
 }
 
-function DetailsBody({ venue, details }: { venue: Venue; details: VenueDetailsDto }) {
+function DetailsBody({ venue, details, onRetry }: { venue: Venue; details: VenueDetailsDto; onRetry: () => void }) {
 	// A verified venue's profile description, capacity and price are already on the card.
 	const hideProfile = venue.verified === true;
 	const description = details.description && !(hideProfile && details.description.source === "profile") ? details.description : null;
@@ -176,8 +177,17 @@ function DetailsBody({ venue, details }: { venue: Venue; details: VenueDetailsDt
 				</dl>
 			)}
 			{nothing && <p className="venue-details-empty">We couldn’t find more about this venue yet.</p>}
-			{(details.status === "limited" || details.status === "unavailable" || details.status === "pending") && (
-				<p className="venue-details-note">More details are busy right now; try again later.</p>
+			{details.status !== "ready" && (
+				<div className="venue-details-retry">
+					<p className="venue-details-note">
+						{details.status === "unavailable"
+							? "More details aren’t available for this venue right now."
+							: details.status === "pending"
+								? "We’re still looking this venue up."
+								: "Looking up venue details is busy right now."}
+					</p>
+					<button type="button" className="btn btn-secondary btn-sm" onClick={onRetry}>Try again</button>
+				</div>
 			)}
 			{sources.length > 0 && (
 				<p className="venue-details-sources">
@@ -315,7 +325,7 @@ function PriceReportForm({ venueKey, partyId, api }: {
 					</div>
 				</form>
 			)}
-			<p className="venue-details-note">Shared anonymously; shown to others once two organisers have reported.</p>
+			<p className="venue-details-note">Shared anonymously: your party and name are never shown. Prices appear to others, marked unverified, once three organisers have reported.</p>
 			<p className="venue-details-note" role="status">{status}</p>
 		</div>
 	);

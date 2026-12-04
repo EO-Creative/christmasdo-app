@@ -4,10 +4,10 @@ import app from "./index.ts";
 import { callApi } from "./test-support/auth.mjs";
 import { createTestD1 } from "./test-support/sqlite-d1.mjs";
 import {
-	DETAILS_AI_DAILY_LIMIT, DETAILS_DAILY_LIMIT, DETAILS_PER_NETWORK_PER_HOUR, acceptAiSummary, formatOpeningHours, osmDetails,
+	DETAILS_AI_DAILY_LIMIT, DETAILS_DAILY_LIMIT, DETAILS_PER_IPV6_48_PER_HOUR, DETAILS_PER_NETWORK_PER_HOUR, acceptAiSummary, formatOpeningHours, ipv6Network48, osmDetails,
 } from "./lib/venue-details.ts";
 import {
-	BOT_USER_AGENT, MAX_PAGE_BYTES, cleanDescription, extractPageMeta, robotsAllows, safePublicUrl,
+	BOT_USER_AGENT, MAX_PAGE_BYTES, cleanDescription, extractPageMeta, globMatch, pageMetaHandlers, robotsAllows, ruleMatches, safePublicUrl,
 } from "./lib/venue-web.ts";
 
 const GEOAPIFY_API_KEY = "test-api-key";
@@ -376,9 +376,20 @@ test("a forged place id never caches under another venue's key; not found and pr
 		assert.deepEqual(forged.data.facts, []);
 		assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM venue_details_cache").get().n, 0);
 
+		// A client-chosen place id that doesn't exist must not blank an osm: venue.
 		await details(DB, { key: "osm:node/131", placeId: "gone" });
-		const gone = DB.sqlite.prepare("SELECT status, expires_at - fetched_at AS ttl FROM venue_details_cache WHERE venue_key = 'osm:node/131'").get();
+		assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM venue_details_cache WHERE venue_key = 'osm:node/131'").get().n, 0);
+
+		// geoapify:<id> keys carry their own place id, so "not found" is cached (3 days).
+		await details(DB, { key: "geoapify:gone", placeId: "other" });
+		const gone = DB.sqlite.prepare("SELECT status, expires_at - fetched_at AS ttl FROM venue_details_cache WHERE venue_key = 'geoapify:gone'").get();
 		assert.deepEqual({ ...gone }, { status: "failed", ttl: 3 * DAY_MS });
+	});
+	// A geoapify:<id> key is accepted when the place answers to that id, even with an OSM identity now.
+	await withFetch({ places: { p31: place("p31", 131, "Now In OSM", { cuisine: "thai" }) } }, async () => {
+		const { data } = await details(DB, { key: "geoapify:p31" });
+		assert.equal(data.facts[0].value, "Thai");
+		assert.equal(DB.sqlite.prepare("SELECT status FROM venue_details_cache WHERE venue_key = 'geoapify:p31'").get().status, "ok");
 	});
 	await withFetch({ failPlaces: true }, async (calls) => {
 		const failed = await details(DB, { key: "osm:node/132", placeId: "p32" });
@@ -525,52 +536,176 @@ test("price reports: a party reports on at most 20 venues", async () => {
 	assert.equal((await report(DB, party.id, adminToken, { venueKey: "osm:node/500", pricePerHeadPence: 2500 })).status, 200, "updating is still fine");
 });
 
-test("organiser prices show from two organisers, count one organiser once, never name reporters, and vanish with the party", async () => {
+/** Makes a party's reports eligible: organiser account older than 7 days, and (optionally) the party date passed. */
+function makeEligible(DB, partyId, { pastDate = true } = {}) {
+	DB.sqlite.prepare("UPDATE users SET created_at = ? WHERE id = (SELECT organiser_user_id FROM parties WHERE id = ?)").run(Date.now() - 8 * DAY_MS, partyId);
+	if (pastDate) DB.sqlite.prepare("UPDATE parties SET event_date = '2025-12-12' WHERE id = ?").run(partyId);
+}
+
+test("organiser prices: 3+ eligible organisers, interquartile range, one value per account, anonymous, cascade on delete", async () => {
 	const DB = createTestD1();
-	const first = await partyWithSearch(DB, [kingsArms]);
-	const second = await partyWithSearch(DB, [kingsArms]);
+	const parties = [await partyWithSearch(DB, [kingsArms]), await partyWithSearch(DB, [kingsArms]), await partyWithSearch(DB, [kingsArms])];
 	const query = { key: "osm:node/160", placeId: "p60" };
 	await withFetch({ places: { p60: place("p60", 160, "Kings Arms") } }, async () => {
-		await report(DB, first.party.id, first.adminToken, { venueKey: "osm:node/160", pricePerHeadPence: 2949 });
-		assert.equal((await details(DB, query)).data.pricePerHead, undefined, "one report is not shown");
+		for (const [index, { party, adminToken }] of parties.entries()) {
+			assert.equal((await report(DB, party.id, adminToken, { venueKey: "osm:node/160", pricePerHeadPence: [2000, 3000, 9000][index] })).status, 200);
+		}
+		assert.equal((await details(DB, query)).data.pricePerHead, undefined, "new accounts and undated parties don't count");
 
-		// The same organiser's second party doesn't make two reports.
-		const cookie = first.adminToken;
-		const again = await callApi(DB, "POST", "/api/parties", { adminToken: cookie, browserId: crypto.randomUUID(), body: { name: "Again", organiserName: "Olivia" } });
+		makeEligible(DB, parties[0].party.id);
+		makeEligible(DB, parties[1].party.id);
+		makeEligible(DB, parties[2].party.id, { pastDate: false });
+		assert.equal((await details(DB, query)).data.pricePerHead, undefined, "third party: no date passed and the venue isn't in its plan");
+
+		// The plan (itinerary) linking the shortlisted result also makes a report eligible.
+		DB.sqlite.prepare(`INSERT INTO itinerary_items (id, party_id, position, start_time, title, venue_id, kind, created_at)
+			VALUES (?, ?, 0, '19:00', 'Dinner', 'p60', 'food', ?)`).run(crypto.randomUUID(), parties[2].party.id, Date.now());
+		const shown = (await details(DB, query)).data;
+		assert.deepEqual(shown.pricePerHead, { minPence: 2500, maxPence: 6000, source: "organisers", reports: 3 });
+		assert.ok(shown.sources.some((source) => source.label.includes("organisers")));
+		assert.doesNotMatch(JSON.stringify(shown), new RegExp(`${parties.map(({ party }) => party.id).join("|")}|Olivia|Test Do`));
+
+		// The same organiser's second party doesn't add a report: their latest value replaces the first.
+		const again = await callApi(DB, "POST", "/api/parties", { adminToken: parties[0].adminToken, browserId: crypto.randomUUID(), body: { name: "Again", organiserName: "Olivia" } });
 		DB.sqlite.prepare("INSERT INTO searches (id, created_at, search_json, party_id) VALUES (?, ?, ?, ?)")
 			.run(crypto.randomUUID(), Date.now(), JSON.stringify({ results: { drinks: [kingsArms] } }), again.data.party.id);
-		assert.equal((await report(DB, again.data.party.id, cookie, { venueKey: "osm:node/160", pricePerHeadPence: 3100 })).status, 200);
-		assert.equal((await details(DB, query)).data.pricePerHead, undefined, "still one organiser");
+		makeEligible(DB, again.data.party.id);
+		await report(DB, again.data.party.id, parties[0].adminToken, { venueKey: "osm:node/160", pricePerHeadPence: 4000 });
+		assert.equal((await details(DB, query)).data.pricePerHead.reports, 3);
 
-		await report(DB, second.party.id, second.adminToken, { venueKey: "osm:node/160", pricePerHeadPence: 4520 });
-		const shown = (await details(DB, query)).data;
-		assert.deepEqual(shown.pricePerHead, { minPence: 3100, maxPence: 4500, source: "organisers", reports: 2 });
-		assert.doesNotMatch(JSON.stringify(shown), new RegExp(`${first.party.id}|${second.party.id}|Olivia|Test Do`));
+		// A brand-new account's report stops counting; legacy (token) parties never count.
+		DB.sqlite.prepare("UPDATE users SET created_at = ? WHERE id = (SELECT organiser_user_id FROM parties WHERE id = ?)").run(Date.now(), parties[1].party.id);
+		assert.equal((await details(DB, query)).data.pricePerHead, undefined);
+		makeEligible(DB, parties[1].party.id);
 
-		const deleted = await callApi(DB, "DELETE", `/api/parties/${second.party.id}`, { adminToken: second.adminToken });
+		const deleted = await callApi(DB, "DELETE", `/api/parties/${parties[1].party.id}`, { adminToken: parties[1].adminToken });
 		assert.equal(deleted.status, 200);
-		assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM venue_price_reports WHERE party_id = ?").get(second.party.id).n, 0);
+		assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM venue_price_reports WHERE party_id = ?").get(parties[1].party.id).n, 0);
 		assert.equal((await details(DB, query)).data.pricePerHead, undefined, "back below the threshold");
 	});
 });
 
-test("organiser price aggregation handles hundreds of reports within D1's parameter limit, trimming outliers", async () => {
+test("organiser price aggregation handles hundreds of reports within D1's parameter limit; outliers barely move it", async () => {
 	const DB = createTestD1();
-	const { party } = await partyWithSearch(DB, [kingsArms]);
 	const now = Date.now();
-	const insertParty = DB.sqlite.prepare("INSERT INTO parties (id, name, admin_token_hash, created_at, updated_at) SELECT ?, name, admin_token_hash, created_at, updated_at FROM parties WHERE id = ?");
-	const insertReport = DB.sqlite.prepare("INSERT INTO venue_price_reports (party_id, venue_key, reporter_user_id, price_per_head_pence, created_at, updated_at) VALUES (?, 'osm:node/160', NULL, ?, ?, ?)");
+	const insertUser = DB.sqlite.prepare("INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)");
+	const insertParty = DB.sqlite.prepare("INSERT INTO parties (id, name, event_date, admin_token_hash, organiser_user_id, created_at, updated_at) VALUES (?, 'Do', '2025-12-01', 'x', ?, ?, ?)");
+	const insertReport = DB.sqlite.prepare("INSERT INTO venue_price_reports (party_id, venue_key, reporter_user_id, price_per_head_pence, created_at, updated_at) VALUES (?, 'osm:node/160', ?, ?, ?, ?)");
 	DB.sqlite.exec("BEGIN");
 	for (let index = 0; index < 150; index += 1) {
-		const id = crypto.randomUUID();
-		insertParty.run(id, party.id);
-		insertReport.run(id, index === 0 ? 100 : index === 1 ? 100000 : 3000 + index, now, now);
+		const userId = crypto.randomUUID();
+		const partyId = crypto.randomUUID();
+		insertUser.run(userId, `o${index}@example.com`, now - 30 * DAY_MS);
+		insertParty.run(partyId, userId, now, now);
+		insertReport.run(partyId, userId, index === 0 ? 100 : index === 1 ? 100000 : 3000 + index, now, now);
 	}
 	DB.sqlite.exec("COMMIT");
 	await withFetch({ places: { p60: place("p60", 160, "Kings Arms") } }, async () => {
 		const { data } = await details(DB, { key: "osm:node/160", placeId: "p60" });
 		assert.equal(data.pricePerHead.reports, 150);
-		assert.equal(data.pricePerHead.minPence, 3000, "lowest outlier dropped");
-		assert.equal(data.pricePerHead.maxPence, 3100, "highest outlier dropped");
+		assert.equal(data.pricePerHead.minPence, 3000);
+		assert.equal(data.pricePerHead.maxPence, 3100);
 	});
+});
+
+/* ----- Review fixes ----- */
+
+test("robots.txt matching is linear: pathological wildcard rules finish fast", () => {
+	const rules = `User-agent: *\n${Array.from({ length: 50 }, () => `Disallow: /${"*a".repeat(90)}*b`).join("\n")}\n`;
+	const started = performance.now();
+	assert.equal(robotsAllows(rules, `/${"a".repeat(1999)}`), true);
+	assert.ok(performance.now() - started < 1000, `took ${performance.now() - started} ms`);
+	assert.equal(ruleMatches(`/${"x".repeat(300)}`, "/x"), false, "over-long rules are ignored");
+	assert.equal(globMatch("/a*b*c", "/aXbYc"), true);
+	assert.equal(globMatch("/a*b*c", "/aXbY"), false);
+	assert.equal(ruleMatches("/shop$", "/shop"), true);
+	assert.equal(ruleMatches("/shop$", "/shops"), false);
+	assert.equal(ruleMatches("/sh*p", "/shopping"), true);
+});
+
+test("our own hosts are never fetched as venue websites", async () => {
+	assert.equal(safePublicUrl("https://christmasdo.app/"), undefined);
+	assert.equal(safePublicUrl("https://www.christmasdo.app/x"), undefined);
+	assert.equal(safePublicUrl("https://notchristmasdo.app/")?.hostname, "notchristmasdo.app");
+	assert.equal(safePublicUrl("https://preview.example.workers.dev/", undefined, ["preview.example.workers.dev"]), undefined);
+	const DB = createTestD1();
+	await withFetch({ places: { p70: place("p70", 170, "Loop", { website: "https://localhost-ish.co.uk" }) }, web: {
+		"https://localhost-ish.co.uk/": () => new Response(null, { status: 302, headers: { Location: "https://www.christmasdo.app/api/venues/details" } }),
+	} }, async (calls) => {
+		assert.equal((await details(DB, { key: "osm:node/170", placeId: "p70" })).data.description, null);
+		assert.ok(!calls.some(({ url }) => url.hostname.endsWith("christmasdo.app")), "our own site is refused on redirect");
+	});
+});
+
+test("the live profile's website wins over the OSM website", async () => {
+	const DB = createTestD1();
+	const now = Date.now();
+	DB.sqlite.prepare(`INSERT INTO venues (id, source_key, name, lat, lon, website, venue_type, category, status, listing_status, created_at, updated_at)
+		VALUES ('5b5c3a52-5e7b-4c1e-9d55-2f3a8d0b6a11', 'osm:node/180', 'Site Pub', 53.96, -1.08, 'https://real-pub.co.uk', 'drinks', 'catering.pub', 'published', 'comped', ?, ?)`).run(now, now);
+	await withFetch({ places: { p80: place("p80", 180, "Site Pub", { website: "https://old-pub.co.uk" }) }, web: {
+		"https://real-pub.co.uk/": htmlResponse(html(`<meta name="description" content="The real pub's own description of its upstairs function room.">`)),
+	} }, async (calls) => {
+		const { data } = await details(DB, { key: "osm:node/180", placeId: "p80" });
+		assert.equal(data.description.attributionUrl, "https://real-pub.co.uk/");
+		assert.ok(!webCalls(calls).some((url) => url.includes("old-pub")));
+	});
+});
+
+test("HTMLRewriter handlers (production path) read head meta and title like the string parser", () => {
+	const meta = {};
+	const handlers = pageMetaHandlers(meta);
+	assert.equal(handlers.meta.selector, "head meta");
+	assert.equal(handlers.title.selector, "head > title");
+	const element = (attributes) => ({ getAttribute: (name) => attributes[name] ?? null });
+	handlers.meta.element(element({ property: "og:description", content: "OG words" }));
+	handlers.meta.element(element({ name: "Description", content: "First description" }));
+	handlers.meta.element(element({ name: "description", content: "Second is ignored" }));
+	handlers.title.text({ text: "The " });
+	handlers.title.text({ text: "Pub" });
+	assert.deepEqual(meta, { ogDescription: "OG words", description: "First description", title: "The Pub" });
+	const parsed = extractPageMeta(html(`<meta property="og:description" content="OG words"><meta name="Description" content="First description"><meta name="description" content="Second is ignored"><title>The Pub</title>`));
+	assert.deepEqual({ ...parsed }, meta);
+});
+
+test("AI summaries with negative or reputational claims are rejected", () => {
+	for (const text of ["A pub that is now closed for good, sadly.", "Guests often complain about the rude staff.", "Avoid this dirty bar near the station."]) {
+		assert.equal(acceptAiSummary({ response: text }, "Pub"), undefined, text);
+	}
+});
+
+test("IPv6: a /48 limit applies on top of the /64 limit", async () => {
+	assert.equal(ipv6Network48("2001:db8:abcd:12::1"), "2001:db8:abcd::/48");
+	assert.equal(ipv6Network48("203.0.113.1"), undefined);
+	const DB = createTestD1();
+	const places = {};
+	for (let index = 0; index <= DETAILS_PER_IPV6_48_PER_HOUR; index += 1) places[`r${index}`] = place(`r${index}`, 3000 + index, `V${index}`);
+	await withFetch({ places }, async () => {
+		for (let index = 0; index < DETAILS_PER_IPV6_48_PER_HOUR; index += 1) {
+			// A different /64 each time (two per /64 stays under the /64 limit).
+			const ip = `2001:db8:abcd:${Math.floor(index / 2).toString(16)}::1`;
+			assert.equal((await details(DB, { key: `osm:node/${3000 + index}`, placeId: `r${index}` }, { ip })).data.status, "ready", ip);
+		}
+		const over = await details(DB, { key: `osm:node/${3000 + DETAILS_PER_IPV6_48_PER_HOUR}`, placeId: `r${DETAILS_PER_IPV6_48_PER_HOUR}` }, { ip: "2001:db8:abcd:ffff::1" });
+		assert.equal(over.data.status, "limited");
+	});
+});
+
+test("pruning never removes live locks", async () => {
+	const DB = createTestD1();
+	const now = Date.now();
+	const insert = DB.sqlite.prepare("INSERT INTO venue_details_cache (venue_key, status, payload_json, fetched_at, expires_at) VALUES (?, ?, '{}', ?, ?)");
+	insert.run("osm:node/88", "pending", now, now + 20_000);
+	insert.run("osm:node/89", "pending", now - 60_000, now - 30_000);
+	DB.sqlite.exec("BEGIN");
+	for (let index = 0; index < 5000; index += 1) insert.run(`geoapify:y${index}`, "ok", now, now + DAY_MS + index);
+	DB.sqlite.exec("COMMIT");
+	await withFetch({ places: { p90: place("p90", 190, "New") } }, async () => {
+		await details(DB, { key: "osm:node/190", placeId: "p90" });
+	});
+	const has = (key) => DB.sqlite.prepare("SELECT COUNT(*) AS n FROM venue_details_cache WHERE venue_key = ?").get(key).n === 1;
+	assert.ok(has("osm:node/88"), "live lock kept");
+	assert.ok(!has("osm:node/89"), "stale lock pruned");
+	assert.ok(has("osm:node/190"));
+	assert.ok(has("geoapify:y4999"), "the longest-lived valid rows are kept");
+	assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM venue_details_cache WHERE status != 'pending'").get().n, 5000);
 });

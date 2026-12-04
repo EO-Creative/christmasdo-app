@@ -62,7 +62,8 @@
 	}
 }
 
-.venue-details-error {
+.venue-details-error,
+.venue-details-retry {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;

@@ -203,13 +203,17 @@ Cloudflare serves `index.html` for unknown navigation paths (`not_found_handling
   returns `VenueDetailsDto` (src/shared/venue-details.ts). Per field, first source wins: **live profile** (read
   live, never cached) → OSM tags via Place Details → the venue homepage's meta/og description → Wikipedia
   summary (CC BY-SA, attributed) → Workers AI sentence from those facts only (validated, "AI summary").
-  Price: profile, else organiser reports when ≥ 2 organiser accounts reported (one value per organiser).
+  Price: profile, else organiser reports (unverified, shown as such): only from organiser accounts ≥ 7 days old,
+  for parties whose date has passed or whose itinerary links the venue; one value per account; ≥ 3 accounts;
+  the interquartile range is shown.
 - Enrichment (lib/venue-details.ts) is cached in `venue_details_cache` (30 days; not found 3 days; provider
-  error 15 min; `pending` row = per-venue lock; ≤ 5000 rows). Uncached lookups: 400/day site-wide and 30/hour
-  per client network (`auth_rate_limits`); AI summaries 200/day (`venue_details_usage`). A client-supplied
-  placeId must resolve to the requested sourceKey or nothing is cached.
+  error 15 min; `pending` row = per-venue lock, never pruned while live; ≤ 5000 rows). Uncached lookups: 400/day
+  site-wide, 30/hour per /24 or /64 and 60/hour per IPv6 /48 (`auth_rate_limits`); AI summaries 200/day
+  (`venue_details_usage`). A client-supplied placeId must resolve to the requested osm: key or nothing is
+  cached (not even "not found"); geoapify:<id> keys use their own id.
 - Outbound pages (lib/venue-web.ts): `safePublicUrl` (http(s), DNS names only, default ports, no credentials),
-  ≤ 3 hand-followed redirects re-validated per hop, robots.txt per origin (5xx = disallow), 256 KB cap, UA
+  never christmasdo.app or the request's host, ≤ 3 hand-followed redirects re-validated per hop, robots.txt per
+  origin (5xx = disallow; linear-time wildcard matching, never RegExp), 256 KB cap, UA
   `ChristmasDoBot/1.0 (+https://christmasdo.app)` — never add contact emails. Fetched text only, never HTML.
 - `/api/parties/:partyId/venue-prices` (organiser): GET / PUT `{ venueKey, pricePerHeadPence }` / DELETE
   `?venueKey=`; the venue must be in one of the party's recent searches; ≤ 20 per party; cascades with the party.

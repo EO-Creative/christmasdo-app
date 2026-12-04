@@ -57,8 +57,8 @@ export const PRICE_REPORT_MIN_PENCE = 100;
 export const PRICE_REPORT_MAX_PENCE = 100_000;
 /** One report per venue per party; a party reports on at most this many venues. */
 export const MAX_PRICE_REPORTS_PER_PARTY = 20;
-/** Organiser prices are shown only once this many organisers have reported. */
-export const MIN_PRICE_REPORTS_SHOWN = 2;
+/** Organiser prices are shown only once this many organiser accounts have (eligible) reports. */
+export const MIN_PRICE_REPORTS_SHOWN = 3;
 
 export interface PartyPriceReportDto {
 	venueKey: string;
@@ -66,10 +66,10 @@ export interface PartyPriceReportDto {
 	updatedAt: number;
 }
 
-/** "Organisers paid about £30–£45 per head (3 reports)". */
+/** "Organisers reported about £30–£45 per head (3 reports, unverified)". */
 export function formatOrganiserPrice(price: { minPence: number | null; maxPence: number | null; reports?: number }): string {
 	const { minPence, maxPence, reports } = price;
 	if (minPence === null || maxPence === null) return "";
 	const range = minPence === maxPence ? formatPounds(minPence) : `${formatPounds(minPence)}–${formatPounds(maxPence)}`;
-	return `Organisers paid about ${range} per head${reports ? ` (${reports} reports)` : ""}`;
+	return `Organisers reported about ${range} per head (${reports ? `${reports} reports, ` : ""}unverified)`;
 }

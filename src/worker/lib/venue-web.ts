@@ -22,12 +22,17 @@ const MAX_URL_LENGTH = 500;
 /* ----- URLs ----- */
 
 const blockedHostSuffixes = [".localhost", ".local", ".internal", ".intranet", ".lan", ".home", ".corp", ".arpa", ".test", ".invalid", ".example"];
+/** Our own site (and its subdomains) is never fetched as a "venue website". */
+export const OWN_HOSTS: readonly string[] = ["christmasdo.app"];
+
+const isHostOrSubdomain = (host: string, parent: string) => host === parent || host.endsWith(`.${parent}`);
 
 /**
  * The URL when it is safe to fetch: http(s), a public-looking DNS name (letters TLD), no IP literal,
- * no credentials, default port. A bare "www.example.co.uk" is read as https. Undefined otherwise.
+ * no credentials, default port, not our own site ({@link OWN_HOSTS} plus `ownHosts`, e.g. the request's
+ * host). A bare "www.example.co.uk" is read as https. Undefined otherwise.
  */
-export function safePublicUrl(raw: unknown, base?: URL): URL | undefined {
+export function safePublicUrl(raw: unknown, base?: URL, ownHosts: readonly string[] = []): URL | undefined {
 	if (typeof raw !== "string") return undefined;
 	const text = raw.trim();
 	if (!text || text.length > MAX_URL_LENGTH || /[\s\p{Cc}]/u.test(text)) return undefined;
@@ -43,6 +48,7 @@ export function safePublicUrl(raw: unknown, base?: URL): URL | undefined {
 	if (!host || host.startsWith("[") || host.includes(":")) return undefined; // IPv6 literal
 	if (/^[\d.]+$/.test(host) || /^0x/i.test(host)) return undefined; // IPv4 literal (any spelling)
 	if (host === "localhost" || blockedHostSuffixes.some((suffix) => host.endsWith(suffix))) return undefined;
+	if ([...OWN_HOSTS, ...ownHosts].some((own) => own && isHostOrSubdomain(host, own.toLowerCase().replace(/\.$/, "")))) return undefined;
 	const labels = host.split(".");
 	if (labels.length < 2 || labels.some((label) => !label || label.length > 63)) return undefined;
 	const tld = labels[labels.length - 1];
@@ -161,10 +167,43 @@ export function cleanDescription(raw: string | null | undefined, venueName?: str
 
 interface RobotsRule { allow: boolean; pattern: string }
 
-function ruleMatches(pattern: string, path: string): boolean {
-	// "*" matches any run of characters; a trailing "$" anchors the end. Patterns are ≤ 500 characters.
-	const source = pattern.replace(/\*+/g, "*").replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\\\$$/, "$").replace(/\*/g, ".*");
-	return new RegExp(`^${source}`).test(path);
+/** Robots rules longer than this are ignored; paths are matched up to this length. */
+export const MAX_ROBOTS_PATTERN = 200;
+const MAX_ROBOTS_PATH = 2000;
+
+/**
+ * Whole-string wildcard match ("*" = any run of characters) without regular expressions: the classic
+ * two-pointer glob with one backtrack point, O(pattern x text) worst case, never exponential.
+ */
+export function globMatch(pattern: string, text: string): boolean {
+	let p = 0;
+	let t = 0;
+	let star = -1;
+	let mark = 0;
+	while (t < text.length) {
+		if (p < pattern.length && pattern[p] === "*") {
+			star = p;
+			p += 1;
+			mark = t;
+		} else if (p < pattern.length && pattern[p] === text[t]) {
+			p += 1;
+			t += 1;
+		} else if (star >= 0) {
+			p = star + 1;
+			mark += 1;
+			t = mark;
+		} else return false;
+	}
+	while (p < pattern.length && pattern[p] === "*") p += 1;
+	return p === pattern.length;
+}
+
+/** A robots.txt path rule: prefix match, "*" wildcards, a trailing "$" anchors the end. */
+export function ruleMatches(pattern: string, path: string): boolean {
+	if (pattern.length > MAX_ROBOTS_PATTERN) return false;
+	const target = path.slice(0, MAX_ROBOTS_PATH);
+	const collapsed = pattern.replace(/\*{2,}/g, "*");
+	return collapsed.endsWith("$") ? globMatch(collapsed.slice(0, -1), target) : globMatch(`${collapsed}*`, target);
 }
 
 /**
@@ -189,7 +228,7 @@ export function robotsAllows(robotsTxt: string, path: string, token = BOT_TOKEN)
 			groupAgents.push(value.toLowerCase());
 		} else if (field === "allow" || field === "disallow") {
 			inRules = true;
-			if (!groupAgents.length || value.length > 500) continue;
+			if (!groupAgents.length || value.length > MAX_ROBOTS_PATTERN) continue;
 			if (field === "disallow" && value === "") continue; // "Disallow:" allows everything
 			const rule = { allow: field === "allow", pattern: value };
 			if (groupAgents.includes(token)) { ourGroupSeen = true; if (ours.length < 1000) ours.push(rule); }
@@ -223,6 +262,7 @@ export async function fetchFollowing(
 	signal: AbortSignal,
 	accept: string,
 	allowHop: (url: URL) => Promise<boolean> = async () => true,
+	ownHosts: readonly string[] = [],
 ): Promise<{ response: Response; url: URL } | undefined> {
 	let url: URL | undefined = start;
 	for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
@@ -232,7 +272,7 @@ export async function fetchFollowing(
 			const location = response.headers.get("Location");
 			response.body?.cancel().catch(() => undefined);
 			if (!location) return undefined;
-			url = safePublicUrl(location, url);
+			url = safePublicUrl(location, url, ownHosts);
 			continue;
 		}
 		return { response, url };
@@ -244,10 +284,10 @@ export async function fetchFollowing(
  * robots.txt for an origin: 2xx → its rules; 4xx → no rules (allowed); 5xx, network error or an unusable
  * redirect → treated as "disallow everything" (RFC 9309 §2.3.1.4).
  */
-async function fetchRobots(origin: URL, signal: AbortSignal): Promise<string | null> {
+async function fetchRobots(origin: URL, signal: AbortSignal, ownHosts: readonly string[]): Promise<string | null> {
 	const robotsUrl = new URL("/robots.txt", origin);
 	try {
-		const fetched = await fetchFollowing(robotsUrl, signal, "text/plain");
+		const fetched = await fetchFollowing(robotsUrl, signal, "text/plain", undefined, ownHosts);
 		if (!fetched) return null;
 		const { response } = fetched;
 		if (response.status >= 400 && response.status < 500) {
@@ -299,30 +339,51 @@ export function extractPageMeta(html: string): PageMeta {
 	return meta;
 }
 
-/** Same as {@link extractPageMeta}, streamed through HTMLRewriter in the Workers runtime. */
-async function extractPageMetaRewriter(bytes: Uint8Array, contentType: string): Promise<PageMeta> {
-	const meta: PageMeta = {};
-	let title = "";
-	const rewriter = new HTMLRewriter()
-		.on("meta", {
+/** The parts of an HTMLRewriter element / text chunk the handlers use (a test seam). */
+export interface MetaElementLike { getAttribute(name: string): string | null }
+export interface TextChunkLike { text: string }
+
+/**
+ * HTMLRewriter handlers matching {@link extractPageMeta}: only `<meta>` and `<title>` inside `<head>`.
+ * Exposed so tests exercise the production selectors and handler logic without the Workers runtime.
+ */
+export function pageMetaHandlers(meta: PageMeta): {
+	meta: { selector: string; element: (element: MetaElementLike) => void };
+	title: { selector: string; text: (chunk: TextChunkLike) => void };
+} {
+	return {
+		meta: {
+			selector: "head meta",
 			element(element) {
 				const name = (element.getAttribute("name") ?? element.getAttribute("property") ?? "").toLowerCase();
 				const content = element.getAttribute("content") ?? "";
 				if (name === "description" && meta.description === undefined) meta.description = content.slice(0, 4000);
 				if (name === "og:description" && meta.ogDescription === undefined) meta.ogDescription = content.slice(0, 4000);
 			},
-		})
-		.on("head > title", { text(chunk) { if (title.length < 300) title += chunk.text; } });
+		},
+		title: {
+			selector: "head > title",
+			text(chunk) {
+				if ((meta.title ?? "").length < 300) meta.title = `${meta.title ?? ""}${chunk.text}`.slice(0, 300);
+			},
+		},
+	};
+}
+
+/** Same as {@link extractPageMeta}, streamed through HTMLRewriter in the Workers runtime. */
+async function extractPageMetaRewriter(bytes: Uint8Array, contentType: string): Promise<PageMeta> {
+	const meta: PageMeta = {};
+	const handlers = pageMetaHandlers(meta);
+	const rewriter = new HTMLRewriter()
+		.on(handlers.meta.selector, { element: (element) => handlers.meta.element(element) })
+		.on(handlers.title.selector, { text: (chunk) => handlers.title.text(chunk) });
 	await rewriter.transform(new Response(bytes, { headers: { "Content-Type": contentType } })).arrayBuffer();
-	if (title) meta.title = title.slice(0, 300);
 	return meta;
 }
 
 export interface WebsiteDescription {
 	/** Cleaned description (meta description, else og:description), when usable. */
 	text?: string;
-	/** Cleaned page title, a hint for the AI summary only (never shown). */
-	title?: string;
 	/** The final page URL (after redirects). */
 	url: string;
 }
@@ -332,8 +393,13 @@ export interface WebsiteDescription {
  * page isn't HTML, or anything fails. Never throws. Bounded: one homepage, ≤ 3 redirects, a robots.txt per
  * origin visited, {@link WEBSITE_TIMEOUT_MS} overall, {@link MAX_PAGE_BYTES} read.
  */
-export async function fetchWebsiteDescription(website: string, venueName: string, parentSignal?: AbortSignal): Promise<WebsiteDescription | undefined> {
-	const start = safePublicUrl(website);
+export async function fetchWebsiteDescription(
+	website: string,
+	venueName: string,
+	parentSignal?: AbortSignal,
+	ownHosts: readonly string[] = [],
+): Promise<WebsiteDescription | undefined> {
+	const start = safePublicUrl(website, undefined, ownHosts);
 	if (!start) return undefined;
 	const homepage = new URL("/", start); // the homepage, whatever page the listing linked to
 	const signal = parentSignal ? AbortSignal.any([parentSignal, AbortSignal.timeout(WEBSITE_TIMEOUT_MS)]) : AbortSignal.timeout(WEBSITE_TIMEOUT_MS);
@@ -341,13 +407,13 @@ export async function fetchWebsiteDescription(website: string, venueName: string
 	const allowHop = async (url: URL) => {
 		if (!robotsByOrigin.has(url.origin)) {
 			if (robotsByOrigin.size >= MAX_REDIRECTS + 1) return false;
-			robotsByOrigin.set(url.origin, await fetchRobots(url, signal));
+			robotsByOrigin.set(url.origin, await fetchRobots(url, signal, ownHosts));
 		}
 		const robots = robotsByOrigin.get(url.origin);
 		return robots !== null && robots !== undefined && robotsAllows(robots, url.pathname + url.search);
 	};
 	try {
-		const fetched = await fetchFollowing(homepage, signal, "text/html,application/xhtml+xml;q=0.9", allowHop);
+		const fetched = await fetchFollowing(homepage, signal, "text/html,application/xhtml+xml;q=0.9", allowHop, ownHosts);
 		if (!fetched || !fetched.response.ok) {
 			fetched?.response.body?.cancel().catch(() => undefined);
 			return undefined;
@@ -362,8 +428,7 @@ export async function fetchWebsiteDescription(website: string, venueName: string
 			? extractPageMeta(decode(bytes, contentType))
 			: await extractPageMetaRewriter(bytes, contentType);
 		const text = cleanDescription(meta.description, venueName) ?? cleanDescription(meta.ogDescription, venueName);
-		const title = meta.title ? capText(plainText(meta.title), 120) : undefined;
-		return { ...(text ? { text } : {}), ...(title ? { title } : {}), url: fetched.url.toString() };
+		return { ...(text ? { text } : {}), url: fetched.url.toString() };
 	} catch {
 		return undefined;
 	}

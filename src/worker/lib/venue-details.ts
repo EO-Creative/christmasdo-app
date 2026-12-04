@@ -19,7 +19,7 @@ import { fetchWebsiteDescription, fetchWikipediaSummary, capText, cleanDescripti
 import { INFERENCE_MODEL, type InferenceAi } from "../inference.ts";
 import { liveVenueSql } from "./venues.ts";
 import { hashToken } from "./party-auth.ts";
-import { rateLimitNetwork } from "./auth.ts";
+import { rateLimitAddress, rateLimitNetwork } from "./auth.ts";
 import { isRecord } from "./validation.ts";
 import { apiError } from "./http.ts";
 import type { AppEnv } from "../types.ts";
@@ -155,6 +155,8 @@ const aiSystemPrompt = [
 
 /** Words that signal the model went beyond the facts. */
 const inventedClaims = /[£$€%]|\b(?:award|michelin|rated|rating|stars?|famous|renowned|best|finest|established|since|histor|century|founded|oldest|newest|award-winning|voted|acclaimed|celebrity|capacity|seats?|guests|per head|price|cheap|expensive)\b/i;
+/** Negative or reputational claims: never from a model, whatever the facts say. */
+const negativeClaims = /\b(?:closed|closing|shut|complain\w*|avoid|hygiene|rude|dirty|filthy|scam\w*|fraud\w*|unsafe|dangerous|poor|terrible|awful|bad|worst|overpriced|rip-?off|beware|warning|lawsuit|illegal|violen\w*|police|fight\w*|food poisoning)\b/i;
 
 /** Validates the model's text: plain, short, and making no claims the facts can't support. */
 export function acceptAiSummary(result: unknown, venueName: string): string | undefined {
@@ -167,18 +169,17 @@ export function acceptAiSummary(result: unknown, venueName: string): string | un
 	const text = plainText(content.replace(/<think>[\s\S]*?<\/think>/gi, "")).replace(/^["'“]+|["'”]+$/g, "").trim();
 	if (text.length < 20 || text.length > 320 || /https?:|www\./i.test(text)) return undefined;
 	const withoutName = venueName ? text.split(venueName).join(" ") : text;
-	if (/\d/.test(withoutName) || inventedClaims.test(withoutName)) return undefined;
+	if (/\d/.test(withoutName) || inventedClaims.test(withoutName) || negativeClaims.test(withoutName)) return undefined;
 	return capText(text, 300);
 }
 
-export async function aiVenueSummary(ai: InferenceAi, facts: { name: string; category?: string; facts: VenueFact[]; websiteTitle?: string }): Promise<string | undefined> {
+export async function aiVenueSummary(ai: InferenceAi, facts: { name: string; category?: string; facts: VenueFact[] }): Promise<string | undefined> {
 	const lines = [
 		`Name: ${facts.name}`,
 		...(facts.category ? [`Kind of venue: ${facts.category}`] : []),
 		...facts.facts.filter((fact) => fact.key !== "opening_hours" && fact.key !== "kitchen_hours" && fact.key !== "menu")
 			.map((fact) => `${fact.label}: ${fact.value}`),
-		...(facts.websiteTitle ? [`Website title: ${facts.websiteTitle}`] : []),
-	].map((line) => line.replace(/"""/g, "\"").slice(0, 200));
+	].map((line) => line.replace(/"""/g, "\"").replace(/[\p{Cc}]/gu, " ").slice(0, 200));
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
 		const result = await Promise.race([
@@ -231,6 +232,8 @@ export interface EnrichInput {
 	/** Claims one AI summary from the daily cap (false: over the cap or the counter failed). */
 	claimAi: () => Promise<boolean>;
 	profile: LiveProfileDetails | null;
+	/** Host names never fetched as a venue website (the request's own host; christmasdo.app is always blocked). */
+	ownHosts?: string[];
 }
 
 /** Gathers details from every free source. Never throws. */
@@ -249,17 +252,23 @@ export async function enrichVenue(input: EnrichInput): Promise<EnrichOutcome> {
 		} catch {
 			return { kind: "error" };
 		}
-		if (!properties) return { kind: "not_found" };
+		// For osm: keys the client chose the place id, so "not found" proves nothing about the venue: never
+		// cache it (anyone could blank any venue for days). For geoapify:<id> keys the id comes from the key.
+		const placeIdFromKey = input.key === `geoapify:${input.placeId}`;
+		if (!properties) return placeIdFromKey ? { kind: "not_found" } : { kind: "mismatch" };
 		const raw = isRecord(properties.datasource) ? properties.datasource.raw : undefined;
-		// The client supplied the place id: it must really be this venue (no cache poisoning).
-		if (venueSourceKey(typeof properties.place_id === "string" ? properties.place_id : input.placeId, raw) !== input.key) return { kind: "mismatch" };
+		const returnedPlaceId = typeof properties.place_id === "string" ? properties.place_id : input.placeId;
+		// The client supplied the place id: it must really be this venue (no cache poisoning). A geoapify:<id>
+		// key matches its own place even when that place now has an OSM identity.
+		const sameVenue = placeIdFromKey ? returnedPlaceId === input.placeId : venueSourceKey(returnedPlaceId, raw) === input.key;
+		if (!sameVenue) return { kind: "mismatch" };
 		const osm = osmDetails(properties);
 		payload.osm = {
 			facts: osm.facts,
 			...(osm.description ? { description: osm.description } : {}),
 			...(osm.capacity ? { capacity: osm.capacity } : {}),
 		};
-		website = osm.website ?? website;
+		website = website ?? osm.website; // the live profile's own website wins
 		wikiTags = { wikipedia: osm.wikipedia, wikidata: osm.wikidata };
 		const details = placeDetailsFromProperties(properties, input.placeId);
 		if (details) {
@@ -276,22 +285,20 @@ export async function enrichVenue(input: EnrichInput): Promise<EnrichOutcome> {
 	}
 
 	// Later sources are only needed when earlier ones have no description.
-	let websiteTitle: string | undefined;
 	if (!payload.osm?.description) {
 		const hasWiki = parseWikipediaTag(wikiTags.wikipedia) !== undefined || isWikidataId(wikiTags.wikidata);
 		const [site, wiki] = await Promise.all([
-			website ? fetchWebsiteDescription(website, payload.name ?? "", signal) : Promise.resolve(undefined),
+			website ? fetchWebsiteDescription(website, payload.name ?? "", signal, input.ownHosts) : Promise.resolve(undefined),
 			hasWiki ? fetchWikipediaSummary(wikiTags, signal) : Promise.resolve(undefined),
 		]);
 		if (site?.text) payload.website = { text: site.text, url: site.url };
-		websiteTitle = site?.title;
 		if (wiki) payload.wikipedia = wiki;
 	}
 
 	const hasDescription = Boolean(payload.osm?.description || payload.website || payload.wikipedia || input.profile?.description);
 	const hasFacts = Boolean(payload.category || payload.osm?.facts.some((fact) => fact.key === "cuisine" || fact.key === "sport"));
 	if (!hasDescription && hasFacts && payload.name && input.ai && await input.claimAi()) {
-		const text = await aiVenueSummary(input.ai, { name: payload.name, category: payload.category, facts: payload.osm?.facts ?? [], websiteTitle });
+		const text = await aiVenueSummary(input.ai, { name: payload.name, category: payload.category, facts: payload.osm?.facts ?? [] });
 		if (text) payload.ai = { text };
 	}
 	return { kind: "ok", payload };
@@ -319,25 +326,50 @@ export async function loadLiveProfile(db: D1Database, key: string): Promise<Live
 	`).bind(byId ? key.slice("venue:".length).toLowerCase() : key).first<LiveProfileDetails>();
 }
 
+/** Organiser accounts younger than this don't count towards organiser prices. */
+export const PRICE_REPORTER_MIN_ACCOUNT_AGE_MS = 7 * DAY_MS;
+
+/** Linear-interpolated quantile of sorted values. */
+function quantile(sorted: number[], q: number): number {
+	const position = (sorted.length - 1) * q;
+	const lower = Math.floor(position);
+	const upper = Math.ceil(position);
+	return sorted[lower] + (sorted[upper] - sorted[lower]) * (position - lower);
+}
+
 /**
- * Organiser-reported price per head: one value per organiser account (their latest report), shown only
- * once {@link MIN_PRICE_REPORTS_SHOWN} organisers reported; from 5 reports the lowest and highest are
- * dropped. Rounded to whole pounds. Never says who reported.
+ * Organiser-reported price per head. Reports are written by organisers about their own party, so they are
+ * unverified and only counted when the server can check something about them:
+ *   - the reporter is an organiser account (legacy token parties don't count) at least 7 days old;
+ *   - the party's date has passed (the reporter says they went), or its plan (itinerary) includes the
+ *     venue (an item linked to a shortlisted result whose sourceKey/id is the venue);
+ *   - one value per account (their latest), and at least {@link MIN_PRICE_REPORTS_SHOWN} accounts.
+ * The range shown is the interquartile range (25th–75th percentile), rounded to whole pounds, so one or
+ * two outliers can't move it far. Never says who reported.
  */
-export async function organiserPrice(db: D1Database, key: string): Promise<{ minPence: number; maxPence: number; reports: number } | undefined> {
+export async function organiserPrice(db: D1Database, key: string, now = Date.now()): Promise<{ minPence: number; maxPence: number; reports: number } | undefined> {
+	const today = new Date(now).toISOString().slice(0, 10);
 	const { results } = await db.prepare(`
-		SELECT price_per_head_pence AS pence FROM (
-			SELECT price_per_head_pence, ROW_NUMBER() OVER (
-				PARTITION BY COALESCE(reporter_user_id, 'party:' || party_id) ORDER BY updated_at DESC, party_id
-			) AS position
-			FROM venue_price_reports WHERE venue_key = ?
+		SELECT pence FROM (
+			SELECT r.price_per_head_pence AS pence, ROW_NUMBER() OVER (PARTITION BY r.reporter_user_id ORDER BY r.updated_at DESC, r.party_id) AS position
+			FROM venue_price_reports r
+			JOIN users u ON u.id = r.reporter_user_id
+			JOIN parties p ON p.id = r.party_id AND p.organiser_user_id = r.reporter_user_id
+			WHERE r.venue_key = ? AND u.created_at <= ?
+				AND ((p.event_date IS NOT NULL AND p.event_date < ?) OR EXISTS (
+					SELECT 1 FROM itinerary_items i
+					JOIN searches s ON s.party_id = p.id
+					JOIN json_each(s.search_json, '$.results') t
+					JOIN json_each(t.value) v
+					WHERE i.party_id = p.id AND i.venue_id IS NOT NULL AND json_extract(v.value, '$.id') = i.venue_id
+						AND (json_extract(v.value, '$.sourceKey') = r.venue_key OR lower(json_extract(v.value, '$.id')) = r.venue_key)
+				))
 		) WHERE position = 1 ORDER BY pence LIMIT ?
-	`).bind(key, MAX_PRICE_REPORTS_READ).all<{ pence: number }>();
+	`).bind(key, now - PRICE_REPORTER_MIN_ACCOUNT_AGE_MS, today, MAX_PRICE_REPORTS_READ).all<{ pence: number }>();
 	const prices = results.map((row) => row.pence);
 	if (prices.length < MIN_PRICE_REPORTS_SHOWN) return undefined;
-	const trimmed = prices.length >= 5 ? prices.slice(1, -1) : prices;
 	const round = (pence: number) => Math.max(100, Math.round(pence / 100) * 100);
-	return { minPence: round(trimmed[0]), maxPence: round(trimmed[trimmed.length - 1]), reports: prices.length };
+	return { minPence: round(quantile(prices, 0.25)), maxPence: round(quantile(prices, 0.75)), reports: prices.length };
 }
 
 const OSM_SOURCE = { label: "OpenStreetMap contributors (ODbL)", url: "https://www.openstreetmap.org/copyright" };
@@ -385,16 +417,33 @@ export function composeDetails(
 
 interface CacheRow { status: "ok" | "failed" | "pending"; payload_json: string; fetched_at: number; expires_at: number }
 
-async function bumpNetwork(c: Context<AppEnv>, db: D1Database, now: number): Promise<boolean> {
-	const ip = c.req.header("CF-Connecting-IP");
-	const hour = Math.floor(now / (60 * 60 * 1000)) * 60 * 60 * 1000;
-	const key = `venue-details:${await hashToken(ip ? rateLimitNetwork(ip) : "unknown")}`;
+/** IPv6 /48 (a whole site's allocation) gets a looser limit on top of the /64 one. */
+export const DETAILS_PER_IPV6_48_PER_HOUR = 60;
+
+/** The IPv6 /48 of an address, or undefined for IPv4. */
+export function ipv6Network48(ip: string): string | undefined {
+	if (!ip.includes(":")) return undefined;
+	return `${rateLimitAddress(ip).split(":").slice(0, 3).join(":")}::/48`;
+}
+
+async function bumpHourly(db: D1Database, key: string, hour: number): Promise<number> {
 	const count = await db.prepare(`
 		INSERT INTO auth_rate_limits (key, window_start, count) VALUES (?, ?, 1)
 		ON CONFLICT (key, window_start) DO UPDATE SET count = count + 1
 		RETURNING count
 	`).bind(key, hour).first<number>("count");
-	return (count ?? 1) <= DETAILS_PER_NETWORK_PER_HOUR;
+	return count ?? 1;
+}
+
+/** Counts one uncached lookup for the caller's network(s); false when over a limit. */
+async function bumpNetwork(c: Context<AppEnv>, db: D1Database, now: number): Promise<boolean> {
+	const ip = c.req.header("CF-Connecting-IP");
+	const hour = Math.floor(now / (60 * 60 * 1000)) * 60 * 60 * 1000;
+	const key = `venue-details:${await hashToken(ip ? rateLimitNetwork(ip) : "unknown")}`;
+	if ((await bumpHourly(db, key, hour)) > DETAILS_PER_NETWORK_PER_HOUR) return false;
+	const wide = ip ? ipv6Network48(ip) : undefined;
+	if (wide && (await bumpHourly(db, `venue-details48:${await hashToken(wide)}`, hour)) > DETAILS_PER_IPV6_48_PER_HOUR) return false;
+	return true;
 }
 
 /** Claims one unit of today's `kind` allowance atomically; false when used up (or the counter fails). */
@@ -465,7 +514,7 @@ export async function venueDetails(c: Context<AppEnv>, db: D1Database, key: stri
 	}
 
 	const outcome = await enrichVenue({
-		key, placeId: effectivePlaceId, apiKey, ai: c.env.AI, profile,
+		key, placeId: effectivePlaceId, apiKey, ai: c.env.AI, profile, ownHosts: [new URL(c.req.url).hostname],
 		claimAi: () => claimDaily(db, "ai", DETAILS_AI_DAILY_LIMIT, now),
 	});
 	if (outcome.kind === "mismatch") {
@@ -477,13 +526,16 @@ export async function venueDetails(c: Context<AppEnv>, db: D1Database, key: stri
 		return compose(stale ? "ready" : "unavailable", stale);
 	}
 	const payload = outcome.kind === "ok" ? outcome.payload : undefined;
+	// Pruning never touches a live lock (pending, unexpired) or this row; expired failures and stale locks go
+	// first, and the row cap then evicts what expires soonest (expired 'ok' rows, then the oldest valid ones).
 	const writes = [
-		db.prepare("DELETE FROM venue_details_cache WHERE expires_at <= ? AND status != 'ok'").bind(now),
+		db.prepare("DELETE FROM venue_details_cache WHERE status != 'ok' AND expires_at <= ? AND venue_key != ?").bind(now, key),
 		db.prepare(`UPDATE venue_details_cache SET status = ?, payload_json = ?, fetched_at = ?, expires_at = ?
 			WHERE venue_key = ? AND status = 'pending' AND fetched_at = ?`)
 			.bind(payload ? "ok" : "failed", payload ? payloadJson(payload) : "{}", now, now + (payload ? DETAILS_TTL_MS : DETAILS_NOT_FOUND_TTL_MS), key, now),
 		db.prepare(`DELETE FROM venue_details_cache WHERE venue_key IN (
-			SELECT venue_key FROM venue_details_cache ORDER BY expires_at DESC, venue_key LIMIT -1 OFFSET ?)`).bind(DETAILS_CACHE_MAX_ROWS),
+			SELECT venue_key FROM venue_details_cache WHERE venue_key != ? AND NOT (status = 'pending' AND expires_at > ?)
+			ORDER BY expires_at DESC, venue_key LIMIT -1 OFFSET ?)`).bind(key, now, DETAILS_CACHE_MAX_ROWS - 1),
 	];
 	try {
 		await db.batch(writes);
