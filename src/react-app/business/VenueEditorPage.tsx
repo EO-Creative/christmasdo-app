@@ -5,13 +5,33 @@ import { Link } from "../components/Link";
 import { ApiRequestError, errorMessage } from "../lib/api";
 import { useDocumentTitle } from "../lib/hooks";
 import {
-	fetchBilling, fetchManagedVenue, resubmitVenue, syncCheckout, updateVenue, type BillingOverviewDto, type ManagedVenueDto,
+	fetchBilling, fetchManagedVenue, resubmitVenue, syncCheckout, updateVenue, type BillingOverviewDto, type CheckoutSyncStatus, type ManagedVenueDto,
 } from "./business-api";
 import { ListingStatusCard } from "./ListingStatusCard";
 import { draftFromVenue, fieldsFromDraft, type ProfileDraft } from "./profile-draft";
 import { venueStatusLabel, venueStatusPillClass } from "./venue-labels";
 import { VenueProfileForm } from "./VenueProfileForm";
 import "./business.css";
+
+/** What to say after returning from Stripe Checkout; "paid" only when the payment was linked to this venue. */
+function checkoutNotice(status: CheckoutSyncStatus, testOnly: boolean): { kind: "success" | "info"; text: string } {
+	switch (status) {
+		case "complete":
+			return testOnly
+				? { kind: "info", text: "Test payment received — listings go live once real payments are switched on." }
+				: { kind: "success", text: "Thank you! Your listing is paid for." };
+		case "duplicate":
+			return { kind: "info", text: "This venue already had a listing, so we cancelled the new subscription and refunded your payment." };
+		case "cancelled":
+			return { kind: "info", text: "We couldn’t attach that payment to this venue, so we cancelled it and refunded you." };
+		case "open":
+			return { kind: "info", text: "Your payment hasn’t finished yet. If you closed the payment page, you haven’t been charged." };
+		case "expired":
+			return { kind: "info", text: "That payment page expired before payment. You haven’t been charged." };
+		default:
+			return { kind: "info", text: "We’re confirming your payment; your listing updates in a minute." };
+	}
+}
 
 /** `/business/venues/:venueId` — a manager edits their venue's profile. */
 export function VenueEditorPage({ venueId }: { venueId: string }) {
@@ -38,11 +58,10 @@ export function VenueEditorPage({ venueId }: { venueId: string }) {
 		(async () => {
 			if (returned === "cancelled") setBillingNotice({ kind: "info", text: "Payment cancelled. You haven’t been charged." });
 			if (returned === "success" && sessionId) {
-				const status = await syncCheckout(sessionId).then((result) => result.status).catch(() => "open" as const);
+				const status: CheckoutSyncStatus = await syncCheckout(sessionId).then((result) => result.status).catch(() => "pending" as const);
+				const testOnly = await fetchBilling().then((data) => data.testMode && !data.testListingsLive).catch(() => false);
 				if (cancelled) return;
-				setBillingNotice(status === "complete"
-					? { kind: "success", text: "Thank you! Your listing is paid for." }
-					: { kind: "info", text: "Thank you! Your payment is being confirmed; your listing updates in a minute." });
+				setBillingNotice(checkoutNotice(status, testOnly));
 				const { venue: refreshed } = await fetchManagedVenue(venueId).catch(() => ({ venue: undefined }));
 				if (!cancelled && refreshed) setVenue(refreshed);
 			}

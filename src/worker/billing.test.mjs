@@ -7,7 +7,7 @@ import { isVenueLive } from "./lib/venues.ts";
 import { signIn } from "./test-support/auth.mjs";
 import { createTestD1 } from "./test-support/sqlite-d1.mjs";
 import {
-	fakeStripe, postWebhook, signatureHeader, stripeEvent, STRIPE_ENV, STRIPE_WEBHOOK_SECRET,
+	fakeStripe, postWebhook, signatureHeader, stripeEvent, STRIPE_ENV, STRIPE_LIVE_ENV, STRIPE_TEST_ONLY_ENV, STRIPE_WEBHOOK_SECRET,
 } from "./test-support/stripe.mjs";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -163,7 +163,7 @@ test("checkout: authz, not configured, one subscription per venue, Stripe parame
 		assert.deepEqual(Object.values(priceLookup.body.lookup_keys), [LISTING_PRICE_LOOKUP_KEY]);
 		const [priceCreate] = stripe.callsTo("POST", "/prices");
 		assert.deepEqual({ ...priceCreate.body, product_data: { ...priceCreate.body.product_data } }, {
-			currency: "gbp", unit_amount: "1000", recurring: { interval: "month" }, lookup_key: LISTING_PRICE_LOOKUP_KEY,
+			currency: "gbp", unit_amount: "1000", recurring: { interval: "month" }, lookup_key: LISTING_PRICE_LOOKUP_KEY, transfer_lookup_key: "true",
 			product_data: { name: "Christmas Do venue listing" }, metadata: { app: "christmasdo" },
 		});
 		assert.ok(priceCreate.idempotencyKey);
@@ -314,7 +314,7 @@ test("subscription.created before checkout.session.completed links through our c
 	});
 });
 
-test("subscription and invoice events: cancel at period end, payment failure, renewal, cancellation, unpaid", async () => {
+test("subscription and invoice events: cancel at period end, failed renewal, renewal, unpaid, cancellation", async () => {
 	const DB = createTestD1();
 	const stripe = fakeStripe();
 	await stripe.run(async () => {
@@ -331,45 +331,85 @@ test("subscription and invoice events: cancel at period end, payment failure, re
 		await postWebhook(DB, stripeEvent("customer.subscription.updated", subscription));
 		assert.equal(venue(DB, venueId).listing_active_until, periodEnd + LISTING_GRACE_MS);
 
-		// A failed renewal: past_due keeps the listing to period end + grace.
-		subscription.status = "past_due";
-		await postWebhook(DB, stripeEvent("invoice.payment_failed", { id: "in_1", subscription: subscription.id }));
-		assert.equal(venue(DB, venueId).listing_status, "active");
-		assert.equal(venue(DB, venueId).listing_active_until, periodEnd + LISTING_GRACE_MS);
-		assert.equal((await overview()).status, "past_due");
-
-		// Paid: a new period (newer API shape: invoice.parent + period on the items).
-		subscription.status = "active";
+		// Paid renewal (newer API shape: invoice.parent + period on the items): a new period.
+		stripe.renew(subscription, { paid: true });
+		const renewedEnd = subscription.current_period_end;
+		subscription.items.data[0].current_period_start = subscription.current_period_start;
+		subscription.items.data[0].current_period_end = renewedEnd;
+		delete subscription.current_period_start;
 		delete subscription.current_period_end;
-		const nextEnd = subscription.items.data[0].current_period_end = Math.floor(Date.now() / 1000) + 60 * 24 * 3600;
 		await postWebhook(DB, stripeEvent("invoice.paid", { id: "in_2", parent: { subscription_details: { subscription: subscription.id } } }));
-		assert.equal(venue(DB, venueId).listing_active_until, nextEnd * 1000 + LISTING_GRACE_MS);
-		assert.equal((await overview()).currentPeriodEnd, nextEnd * 1000);
+		assert.equal(venue(DB, venueId).listing_active_until, renewedEnd * 1000 + LISTING_GRACE_MS);
+		assert.equal((await overview()).currentPeriodEnd, renewedEnd * 1000);
+	});
+});
 
-		// Unpaid with the period over: not live.
+test("a failed renewal pays only to the start of the unpaid period (+ grace while past due, none once unpaid)", async () => {
+	const DB = createTestD1();
+	const stripe = fakeStripe();
+	await stripe.run(async () => {
+		// The first month has just ended; Stripe bills the renewal and the card fails.
+		const paidUntil = Math.floor(Date.now() / 1000) - 3600;
+		const { venueId, subscription, cookie } = await subscribedVenue(DB, stripe, { completeOptions: { periodEndSeconds: paidUntil } });
+		stripe.renew(subscription, { paid: false });
+		assert.equal(subscription.current_period_start, paidUntil, "Stripe moved the period forward to the unpaid month");
+		await postWebhook(DB, stripeEvent("invoice.payment_failed", { id: "in_1", subscription: subscription.id }));
+		assert.equal(venue(DB, venueId).listing_active_until, paidUntil * 1000 + LISTING_GRACE_MS, "not to the end of the unpaid month");
+		assert.equal(venue(DB, venueId).listing_status, "active");
+		assert.equal((await call(DB, "GET", "/api/billing", { cookie })).data.subscriptions[0].status, "past_due");
+
+		// Stripe gives up: unpaid → not live from where payment stopped.
 		subscription.status = "unpaid";
-		subscription.items.data[0].current_period_end = Math.floor(Date.now() / 1000) - 3600;
 		await postWebhook(DB, stripeEvent("customer.subscription.updated", subscription));
+		assert.equal(venue(DB, venueId).listing_active_until, paidUntil * 1000);
 		assert.equal(venue(DB, venueId).listing_status, "inactive");
 		assert.equal(isVenueLive(venue(DB, venueId)), false);
 
-		// Cancelled immediately: not live; the venue can start a new listing.
+		// Cancelled: terminal. The venue can start a new listing.
 		subscription.status = "canceled";
-		subscription.items.data[0].current_period_end = nextEnd;
 		subscription.ended_at = Math.floor(Date.now() / 1000) - 1;
 		await postWebhook(DB, stripeEvent("customer.subscription.deleted", subscription));
 		assert.equal(venue(DB, venueId).listing_status, "inactive");
-		assert.equal(isVenueLive(venue(DB, venueId)), false);
-		assert.equal(await overview(), undefined, "ended subscriptions aren't current");
+		assert.equal((await call(DB, "GET", "/api/billing", { cookie })).data.subscriptions[0], undefined, "ended subscriptions aren't current");
 		assert.equal((await call(DB, "POST", `/api/billing/venues/${venueId}/checkout`, { cookie })).status, 200);
 	});
 });
 
+test("canceled and incomplete_expired are terminal: an out-of-order or stale read never revives them", async () => {
+	const DB = createTestD1();
+	const stripe = fakeStripe();
+	await stripe.run(async () => {
+		const { venueId, subscription } = await subscribedVenue(DB, stripe);
+		subscription.status = "canceled";
+		subscription.ended_at = Math.floor(Date.now() / 1000) - 1;
+		await postWebhook(DB, stripeEvent("customer.subscription.deleted", subscription));
+		assert.equal(venue(DB, venueId).listing_status, "inactive");
+		// A stale "active" read (an older event replayed, or a lagging API read) changes nothing.
+		subscription.status = "active";
+		subscription.ended_at = null;
+		await postWebhook(DB, stripeEvent("customer.subscription.updated", subscription));
+		assert.equal(DB.sqlite.prepare("SELECT status FROM venue_subscriptions").get().status, "canceled");
+		assert.equal(venue(DB, venueId).listing_status, "inactive");
+		// Even through the first-link path's ON CONFLICT (a second checkout.session.completed).
+		await postWebhook(DB, stripeEvent("checkout.session.completed", [...stripe.state.sessions.values()][0]));
+		assert.equal(DB.sqlite.prepare("SELECT status FROM venue_subscriptions").get().status, "canceled");
+
+		DB.sqlite.prepare("UPDATE venue_subscriptions SET status = 'incomplete_expired'").run();
+		await postWebhook(DB, stripeEvent("customer.subscription.updated", subscription));
+		assert.equal(DB.sqlite.prepare("SELECT status FROM venue_subscriptions").get().status, "incomplete_expired");
+	});
+});
+
 test("entitlement rules", () => {
-	const end = Math.floor(Date.now() / 1000) + 1000;
-	assert.equal(entitledUntil({ status: "trialing", current_period_end: end }), end * 1000 + LISTING_GRACE_MS);
+	const start = Math.floor(Date.now() / 1000) - 1000;
+	const end = start + 30 * 24 * 3600;
+	assert.equal(entitledUntil({ status: "trialing", current_period_start: start, current_period_end: end }), end * 1000 + LISTING_GRACE_MS);
 	assert.equal(entitledUntil({ status: "active", current_period_end: end, cancel_at: end - 100 }), (end - 100) * 1000);
+	assert.equal(entitledUntil({ status: "past_due", current_period_start: start, current_period_end: end }), start * 1000 + LISTING_GRACE_MS);
+	assert.equal(entitledUntil({ status: "unpaid", current_period_start: start, current_period_end: end }), start * 1000);
+	assert.equal(entitledUntil({ status: "past_due", items: { data: [{ current_period_start: start, current_period_end: end }] } }), start * 1000 + LISTING_GRACE_MS);
 	assert.equal(entitledUntil({ status: "canceled", current_period_end: end }), end * 1000);
+	assert.equal(entitledUntil({ status: "canceled", current_period_end: end, ended_at: start + 10 }), (start + 10) * 1000);
 	assert.equal(entitledUntil({ status: "incomplete", current_period_end: end }), null);
 	assert.equal(entitledUntil({ status: "incomplete_expired", current_period_end: end }), null);
 	assert.equal(entitledUntil({ status: "paused", current_period_end: end }), null);
@@ -431,7 +471,7 @@ test("GET /api/billing and the portal: signed out 401, not configured, no custom
 		assert.equal((await call(DB, "POST", "/api/billing/portal", { body: {} })).status, 401);
 		const cookie = await signIn(DB, "owner@kingsarms.co.uk");
 		const off = await call(DB, "GET", "/api/billing", { cookie, env: {} });
-		assert.deepEqual(off.data, { configured: false, testMode: false, pricePencePerMonth: 1000, hasBillingAccount: false, subscriptions: [] });
+		assert.deepEqual(off.data, { configured: false, testMode: false, testListingsLive: false, pricePencePerMonth: 1000, hasBillingAccount: false, subscriptions: [] });
 		assert.equal((await call(DB, "POST", "/api/billing/portal", { cookie, body: {}, env: {} })).status, 503);
 		assert.equal((await call(DB, "POST", "/api/billing/portal", { cookie, body: {} })).status, 404);
 		const on = await call(DB, "GET", "/api/billing", { cookie });
@@ -474,7 +514,7 @@ test("portal opens for the payer; payers who lost management keep their subscrip
 		const listed = (await call(DB, "GET", "/api/admin/venues", { cookie: admin })).data.venues.find((item) => item.venue.id === venueId);
 		assert.deepEqual(listed.billing, {
 			status: "active", currentPeriodEnd: listed.billing.currentPeriodEnd, cancelAtPeriodEnd: false, testMode: true,
-			payerEmail: "owner@kingsarms.co.uk", payerManagesVenue: false,
+			payerEmail: "owner@kingsarms.co.uk", payerManagesVenue: false, endedReason: null, refundStatus: null, duplicates: 0,
 		});
 		assert.ok(listed.billing.currentPeriodEnd > Date.now());
 	});
@@ -536,9 +576,43 @@ test("account deletion: someone else's subscription continues; a checkout paid a
 		const paid = stripe.complete(session.id); // paid just before the expiry call
 		assert.equal((await call(DB, "DELETE", "/api/auth/me", { cookie: leaver })).status, 200);
 		assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM venues WHERE id = ?").get(created).n, 0, "unreviewed venue deleted with the account");
+		// Deleting the Stripe customer (GDPR) cancelled it at Stripe too.
+		assert.equal(stripe.callsTo("DELETE", "/customers/").length, 1);
+		assert.equal(stripe.state.customers.size, 1, "only the payer who kept their account remains");
+		assert.equal(stripe.state.subscriptions.get(paid.id).status, "canceled");
+		const late = await postWebhook(DB, stripeEvent("checkout.session.completed", session));
+		assert.equal(late.status, 200);
+		assert.equal(DB.sqlite.prepare("SELECT status FROM venue_subscriptions WHERE stripe_subscription_id = ?").get(paid.id).status, "canceled");
+	});
+});
+
+test("a subscription whose payer is gone when it's linked is cancelled and refunded", async () => {
+	const DB = createTestD1();
+	const stripe = fakeStripe();
+	await stripe.run(async () => {
+		const cookie = await signIn(DB, "owner@kingsarms.co.uk");
+		const venueId = insertVenue(DB, { ownerEmail: "owner@kingsarms.co.uk" });
+		await call(DB, "POST", `/api/billing/venues/${venueId}/checkout`, { cookie });
+		const session = [...stripe.state.sessions.values()][0];
+		const paid = stripe.complete(session.id);
+		// The window between cancelling and deleting: the payer's id is already gone from our checkout row.
+		DB.sqlite.prepare("UPDATE billing_checkouts SET user_id = NULL").run();
 		const late = await postWebhook(DB, stripeEvent("checkout.session.completed", session));
 		assert.equal(late.data.result, "cancelled");
 		assert.equal(stripe.state.subscriptions.get(paid.id).status, "canceled");
+		assert.equal(stripe.state.refunds.length, 1);
+		const row = DB.sqlite.prepare("SELECT status, ended_reason, refund_status FROM venue_subscriptions").get();
+		assert.deepEqual({ ...row }, { status: "canceled", ended_reason: "payer_gone", refund_status: "refunded" });
+		assert.equal(venue(DB, venueId).listing_status, "inactive");
+
+		// An existing row whose payer was deleted while it was still running is cancelled on its next event.
+		const other = insertVenue(DB, { ownerEmail: "owner@kingsarms.co.uk", name: "Other" });
+		await call(DB, "POST", `/api/billing/venues/${other}/checkout`, { cookie });
+		const second = stripe.complete([...stripe.state.sessions.values()].at(-1).id);
+		await postWebhook(DB, stripeEvent("customer.subscription.created", second));
+		DB.sqlite.prepare("UPDATE venue_subscriptions SET user_id = NULL WHERE stripe_subscription_id = ?").run(second.id);
+		assert.equal((await postWebhook(DB, stripeEvent("invoice.paid", { id: "in_x", subscription: second.id }))).data.result, "cancelled");
+		assert.equal(stripe.state.subscriptions.get(second.id).status, "canceled");
 	});
 });
 
@@ -547,4 +621,211 @@ test("account deletion without any billing still works when billing isn't config
 	const cookie = await signIn(DB, "owner@kingsarms.co.uk");
 	insertVenue(DB, { ownerEmail: "owner@kingsarms.co.uk" });
 	assert.equal((await call(DB, "DELETE", "/api/auth/me", { cookie, env: {} })).status, 200);
+});
+
+/* ----- Review fixes ----- */
+
+async function makeAdmin(DB, email = "admin@christmasdo.test") {
+	const cookie = await signIn(DB, email);
+	DB.sqlite.prepare("INSERT INTO user_roles (user_id, role, created_at) VALUES (?, 'site_admin', ?)").run(userId(DB, email), Date.now());
+	return cookie;
+}
+
+test("a second subscription for a venue (two checkouts paid) is cancelled at once, refunded and flagged", async () => {
+	const DB = createTestD1();
+	const stripe = fakeStripe();
+	await stripe.run(async () => {
+		const { venueId, cookie } = await subscribedVenue(DB, stripe);
+		// A second checkout slipped through (e.g. created before the first webhook was processed).
+		const checkoutId = crypto.randomUUID();
+		const customer = DB.sqlite.prepare("SELECT stripe_customer_id FROM billing_customers").get().stripe_customer_id;
+		DB.sqlite.prepare(`INSERT INTO billing_checkouts (id, venue_id, user_id, livemode, stripe_customer_id, stripe_session_id, status, expires_at, created_at)
+			VALUES (?, ?, ?, 0, ?, 'cs_second', 'expired', ?, ?)`).run(checkoutId, venueId, userId(DB, "owner@kingsarms.co.uk"), customer, Date.now(), Date.now());
+		stripe.state.sessions.set("cs_second", { id: "cs_second", mode: "subscription", status: "open", customer, subscription_data: { metadata: { checkout_id: checkoutId } } });
+		const second = stripe.complete("cs_second");
+		const result = await postWebhook(DB, stripeEvent("checkout.session.completed", stripe.state.sessions.get("cs_second")));
+		assert.equal(result.data.result, "duplicate");
+		assert.equal(stripe.state.subscriptions.get(second.id).status, "canceled");
+		assert.equal(stripe.state.refunds.length, 1);
+		assert.equal(stripe.state.refunds[0].payment_intent, stripe.state.invoices.get(second.latest_invoice).paymentIntent);
+		const row = DB.sqlite.prepare("SELECT status, ended_reason, refund_status FROM venue_subscriptions WHERE stripe_subscription_id = ?").get(second.id);
+		assert.deepEqual({ ...row }, { status: "canceled", ended_reason: "duplicate", refund_status: "refunded" });
+		assert.equal(venue(DB, venueId).listing_status, "active", "the first subscription still lists the venue");
+		// The payer's success page says so instead of "paid".
+		assert.equal((await call(DB, "POST", "/api/billing/checkouts/sync", { cookie, body: { sessionId: "cs_second" } })).data.status, "duplicate");
+		// Admins see the flag.
+		const admin = await makeAdmin(DB);
+		const listed = (await call(DB, "GET", "/api/admin/venues", { cookie: admin })).data.venues.find((item) => item.venue.id === venueId);
+		assert.equal(listed.billing.status, "active", "the current subscription is shown");
+		assert.equal(listed.billing.duplicates, 1);
+	});
+});
+
+test("refunds work with older API versions (invoice.payment_intent, no expandable payments)", async () => {
+	const DB = createTestD1();
+	const stripe = fakeStripe();
+	stripe.state.legacyInvoices = true;
+	await stripe.run(async () => {
+		const cookie = await signIn(DB, "owner@kingsarms.co.uk");
+		const venueId = insertVenue(DB, { ownerEmail: "owner@kingsarms.co.uk" });
+		await call(DB, "POST", `/api/billing/venues/${venueId}/checkout`, { cookie });
+		const session = [...stripe.state.sessions.values()][0];
+		const paid = stripe.complete(session.id);
+		DB.sqlite.prepare("UPDATE billing_checkouts SET venue_id = NULL").run(); // the venue was deleted meanwhile
+		assert.equal((await postWebhook(DB, stripeEvent("checkout.session.completed", session))).data.result, "cancelled");
+		assert.equal(stripe.state.refunds[0].payment_intent, stripe.state.invoices.get(paid.latest_invoice).paymentIntent);
+	});
+});
+
+test("a stale open checkout that was paid is linked before a new one starts (no second subscription)", async () => {
+	const DB = createTestD1();
+	const stripe = fakeStripe();
+	await stripe.run(async () => {
+		const cookie = await signIn(DB, "owner@kingsarms.co.uk");
+		const venueId = insertVenue(DB, { ownerEmail: "owner@kingsarms.co.uk" });
+		const path = `/api/billing/venues/${venueId}/checkout`;
+		await call(DB, "POST", path, { cookie });
+		const session = [...stripe.state.sessions.values()][0];
+		stripe.complete(session.id); // paid; the webhook is delayed
+		DB.sqlite.prepare("UPDATE billing_checkouts SET expires_at = ?").run(Date.now() - 1);
+		const again = await call(DB, "POST", path, { cookie });
+		assert.equal(again.status, 409);
+		assert.match(again.data.error, /already has a listing subscription/);
+		assert.equal(stripe.state.calls.filter((item) => item.method === "POST" && item.path === "/checkout/sessions").length, 1, "no second session");
+		assert.equal(venue(DB, venueId).listing_status, "active");
+		assert.equal(DB.sqlite.prepare("SELECT status FROM billing_checkouts").get().status, "complete");
+	});
+});
+
+test("the success page links a payment even after its checkout was given up locally", async () => {
+	const DB = createTestD1();
+	const stripe = fakeStripe();
+	await stripe.run(async () => {
+		const cookie = await signIn(DB, "owner@kingsarms.co.uk");
+		const venueId = insertVenue(DB, { ownerEmail: "owner@kingsarms.co.uk" });
+		await call(DB, "POST", `/api/billing/venues/${venueId}/checkout`, { cookie });
+		const session = [...stripe.state.sessions.values()][0];
+		stripe.complete(session.id);
+		DB.sqlite.prepare("UPDATE billing_checkouts SET status = 'expired'").run();
+		assert.equal((await call(DB, "POST", "/api/billing/checkouts/sync", { cookie, body: { sessionId: session.id } })).data.status, "complete");
+		assert.equal(venue(DB, venueId).listing_status, "active");
+		// A session that isn't ours to link (customer mismatch) is never reported as paid.
+		DB.sqlite.prepare("UPDATE billing_checkouts SET status = 'open', stripe_customer_id = 'cus_other', stripe_session_id = 'cs_xyz', stripe_subscription_id = NULL").run();
+		stripe.state.sessions.set("cs_xyz", { ...session, id: "cs_xyz" });
+		assert.equal((await call(DB, "POST", "/api/billing/checkouts/sync", { cookie, body: { sessionId: "cs_xyz" } })).data.status, "pending");
+	});
+});
+
+test("comping or rejecting a paying venue needs confirmation and stops renewal at period end; the payer sees why", async () => {
+	const DB = createTestD1();
+	const stripe = fakeStripe();
+	await stripe.run(async () => {
+		const { venueId, subscription, cookie } = await subscribedVenue(DB, stripe);
+		const admin = await makeAdmin(DB);
+		const comp = (body) => call(DB, "POST", `/api/admin/venues/${venueId}/comp`, { cookie: admin, body });
+		const warned = await comp({ comped: true });
+		assert.equal(warned.status, 409);
+		assert.match(warned.data.error, /owner@kingsarms\.co\.uk/);
+		assert.equal(venue(DB, venueId).listing_status, "active", "nothing changed yet");
+		assert.equal(stripe.callsTo("POST", `/subscriptions/${subscription.id}`).length, 0);
+		assert.equal((await comp({ comped: true, cancelSubscription: "yes" })).status, 400);
+
+		assert.equal((await comp({ comped: true, cancelSubscription: true })).status, 200);
+		assert.equal(stripe.state.subscriptions.get(subscription.id).cancel_at_period_end, true);
+		assert.equal(venue(DB, venueId).listing_status, "comped");
+		const mine = (await call(DB, "GET", "/api/billing", { cookie })).data.subscriptions[0];
+		assert.deepEqual({ cancelAtPeriodEnd: mine.cancelAtPeriodEnd, endingReason: mine.endingReason }, { cancelAtPeriodEnd: true, endingReason: "comped" });
+		// Nothing renewing any more: un-comping and re-comping need no confirmation.
+		assert.equal((await comp({ comped: false })).status, 200);
+		assert.equal(venue(DB, venueId).listing_status, "active", "falls back to what was paid for");
+		assert.equal((await comp({ comped: true })).status, 200);
+
+		// Rejecting another paying venue.
+		const other = insertVenue(DB, { ownerEmail: "owner@kingsarms.co.uk", status: "pending_review", reviewedAt: null, name: "Other" });
+		await call(DB, "POST", `/api/billing/venues/${other}/checkout`, { cookie });
+		const session = [...stripe.state.sessions.values()].at(-1);
+		const paid = stripe.complete(session.id);
+		await postWebhook(DB, stripeEvent("checkout.session.completed", session));
+		const review = (body) => call(DB, "POST", `/api/admin/venues/${other}/review`, { cookie: admin, body });
+		assert.equal((await review({ decision: "reject" })).status, 409);
+		assert.equal(DB.sqlite.prepare("SELECT status FROM venues WHERE id = ?").get(other).status, "pending_review");
+		assert.equal((await review({ decision: "reject", cancelSubscription: true })).status, 200);
+		assert.equal(stripe.state.subscriptions.get(paid.id).cancel_at_period_end, true);
+		assert.equal((await call(DB, "GET", "/api/billing", { cookie })).data.subscriptions.find((item) => item.venueId === other).endingReason, "rejected");
+		// Approving never touches billing.
+		assert.equal((await review({ decision: "approve" })).status, 200);
+	});
+});
+
+test("test-mode payments don't make a listing public unless BILLING_TEST_LISTINGS_LIVE; live keys do", async () => {
+	const DB = createTestD1();
+	const stripe = fakeStripe();
+	await stripe.run(async () => {
+		const cookie = await signIn(DB, "owner@kingsarms.co.uk");
+		const venueId = insertVenue(DB, { ownerEmail: "owner@kingsarms.co.uk" });
+		const env = STRIPE_TEST_ONLY_ENV;
+		await call(DB, "POST", `/api/billing/venues/${venueId}/checkout`, { cookie, env });
+		const session = [...stripe.state.sessions.values()][0];
+		stripe.complete(session.id);
+		await postWebhook(DB, stripeEvent("checkout.session.completed", session), { env });
+		assert.equal(venue(DB, venueId).listing_status, "inactive");
+		assert.equal(isVenueLive(venue(DB, venueId)), false);
+		const overview = (await call(DB, "GET", "/api/billing", { cookie, env })).data;
+		assert.deepEqual({ testMode: overview.testMode, testListingsLive: overview.testListingsLive }, { testMode: true, testListingsLive: false });
+		assert.equal(overview.subscriptions[0].status, "active", "the test payment is still shown");
+		assert.equal((await call(DB, "POST", `/api/billing/venues/${venueId}/checkout`, { cookie, env })).status, 409);
+
+		// Switching to live keys: test rows neither count nor block; a live payment lists the venue.
+		const live = await call(DB, "POST", `/api/billing/venues/${venueId}/checkout`, { cookie, env: STRIPE_LIVE_ENV });
+		assert.equal(live.status, 200);
+		assert.equal(DB.sqlite.prepare("SELECT COUNT(*) AS n FROM billing_customers").get().n, 2, "a separate live customer");
+		const liveSession = [...stripe.state.sessions.values()].at(-1);
+		stripe.complete(liveSession.id);
+		await postWebhook(DB, stripeEvent("checkout.session.completed", liveSession), { env: STRIPE_LIVE_ENV });
+		assert.equal(venue(DB, venueId).listing_status, "active");
+		assert.equal(isVenueLive(venue(DB, venueId)), true);
+		const liveOverview = (await call(DB, "GET", "/api/billing", { cookie, env: STRIPE_LIVE_ENV })).data;
+		assert.equal(liveOverview.testMode, false);
+		assert.equal(liveOverview.subscriptions.length, 1);
+	});
+});
+
+test("price lookup: an archived price's lookup key moves to a new price; customer idempotency is per account and mode", async () => {
+	const DB = createTestD1();
+	const stripe = fakeStripe();
+	stripe.state.prices.push({ id: "price_old", active: false, currency: "gbp", unit_amount: 1000, recurring: { interval: "month", interval_count: 1 }, lookup_key: LISTING_PRICE_LOOKUP_KEY });
+	await stripe.run(async () => {
+		const cookie = await signIn(DB, "owner@kingsarms.co.uk");
+		const venueId = insertVenue(DB, { ownerEmail: "owner@kingsarms.co.uk" });
+		assert.equal((await call(DB, "POST", `/api/billing/venues/${venueId}/checkout`, { cookie })).status, 200);
+		const [lookup] = stripe.callsTo("GET", "/prices");
+		assert.equal(lookup.body.active, undefined, "archived prices are looked at too");
+		const [created] = stripe.callsTo("POST", "/prices");
+		assert.equal(created.body.transfer_lookup_key, "true");
+		assert.notEqual(created.idempotencyKey, `price-${LISTING_PRICE_LOOKUP_KEY}`, "never a fixed key that could replay an archived price");
+		const [session] = stripe.callsTo("POST", "/checkout/sessions");
+		assert.notEqual(session.body.line_items["0"].price, "price_old");
+		assert.equal(stripe.state.prices.find((price) => price.id === "price_old").lookup_key, null);
+		const [customer] = stripe.callsTo("POST", "/customers");
+		assert.equal(customer.idempotencyKey, `customer-${userId(DB, "owner@kingsarms.co.uk")}-test`);
+	});
+});
+
+test("a new owner after a transfer sees who pays, has no billing to open, and can start once it ends", async () => {
+	const DB = createTestD1();
+	const stripe = fakeStripe();
+	await stripe.run(async () => {
+		const { venueId, subscription } = await subscribedVenue(DB, stripe);
+		const newOwner = await signIn(DB, "new@kingsarms.co.uk");
+		DB.sqlite.prepare("DELETE FROM venue_managers WHERE venue_id = ?").run(venueId);
+		addManager(DB, venueId, "new@kingsarms.co.uk", "owner");
+		const view = (await call(DB, "GET", "/api/billing", { cookie: newOwner })).data;
+		assert.deepEqual({ paidByYou: view.subscriptions[0].paidByYou, paidByCurrentManager: view.subscriptions[0].paidByCurrentManager }, { paidByYou: false, paidByCurrentManager: false });
+		assert.equal(view.hasBillingAccount, false);
+		assert.equal((await call(DB, "POST", "/api/billing/portal", { cookie: newOwner, body: { venueId } })).status, 404);
+		subscription.status = "canceled";
+		subscription.ended_at = Math.floor(Date.now() / 1000);
+		await postWebhook(DB, stripeEvent("customer.subscription.deleted", subscription));
+		assert.equal((await call(DB, "POST", `/api/billing/venues/${venueId}/checkout`, { cookie: newOwner })).status, 200);
+	});
 });

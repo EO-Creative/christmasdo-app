@@ -4,7 +4,8 @@
 -- Billing only ever writes venues.listing_status / venues.listing_active_until (derived from
 -- venue_subscriptions.entitled_until) and these tables. It never publishes a venue.
 --
--- Test and live mode are kept apart by `livemode`: Stripe ids from one mode don't exist in the other.
+-- Test and live mode are kept apart by `livemode`: Stripe ids from one mode don't exist in the other,
+-- and test-mode payments never make a listing public unless BILLING_TEST_LISTINGS_LIVE="true".
 --
 -- Additive: new tables only.
 
@@ -55,9 +56,15 @@ CREATE TABLE venue_subscriptions (
 	-- Ms. End of the current billing period, as Stripe reports it.
 	current_period_end INTEGER,
 	cancel_at_period_end INTEGER NOT NULL DEFAULT 0 CHECK (cancel_at_period_end IN (0, 1)),
-	-- Ms. What this subscription pays for: period end (+ grace while renewing). venues.listing_active_until
-	-- is the MAX over the venue's rows. NULL: nothing (never paid).
+	-- Ms. What this subscription pays for (lib/billing.ts entitledUntil). venues.listing_active_until is the
+	-- MAX over the venue's rows in the mode that counts (live keys: live rows; test keys: none unless
+	-- BILLING_TEST_LISTINGS_LIVE). NULL: nothing (never paid). canceled/incomplete_expired are terminal.
 	entitled_until INTEGER,
+	-- Why WE ended (or set to end) it, for site admins: a second subscription for a venue that already had
+	-- one (cancelled + refunded), paid after the payer/venue was deleted, or an admin comp/rejection
+	-- (cancels at period end). NULL: ended by the customer or Stripe, or still running.
+	ended_reason TEXT CHECK (ended_reason IS NULL OR ended_reason IN ('duplicate', 'payer_gone', 'comped', 'rejected')),
+	refund_status TEXT CHECK (refund_status IS NULL OR refund_status IN ('refunded', 'not_needed', 'failed')),
 	created_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL
 );

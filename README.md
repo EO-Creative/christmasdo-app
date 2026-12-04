@@ -39,7 +39,12 @@
 
 ## Billing (venue listings, Stripe)
 
-A venue manager presses **Start listing — £10/month** on the venue's listing card and pays on Stripe Checkout (one subscription per venue, renewing monthly). **Manage billing** opens the Stripe customer portal (change card, cancel, invoices). A venue still in review can start paying; its profile shows in search once a site admin approves it. Paying never publishes a venue, and comped listings need no billing. Deleting an account cancels the listings it pays for straight away (no refund for the rest of the month). Until both Stripe secrets are set, the listing card says online payment is coming soon and the billing API answers 503.
+A venue manager presses **Start listing — £10/month** on the venue's listing card and pays on Stripe Checkout (one subscription per venue, renewing monthly). **Manage billing** opens the Stripe customer portal (change card, cancel, invoices). A venue still in review can start paying; its profile shows in search once a site admin approves it. Paying never publishes a venue, and comped listings need no billing. Deleting an account cancels the listings it pays for straight away (no refund for the rest of the month) and deletes its Stripe customer. Until both Stripe secrets are set, the listing card says online payment is coming soon and the billing API answers 503.
+
+- **Renewals**: a listing stays live to the end of the paid month plus 3 days' grace while Stripe retries a failed renewal; once Stripe marks it unpaid or cancelled, it stops at the end of the last paid period.
+- **One subscription per venue**: if a second one is ever paid for the same venue (e.g. two checkouts racing), it is cancelled at once and its payment refunded; site admins see it flagged on `/business/admin` (a failed refund is shown in capitals — refund it in the Stripe dashboard).
+- **Comping or rejecting a paying venue** asks the site admin to confirm (naming the payer) and then stops the subscription renewing: it ends at the close of the paid period, with no refund. The payer sees why on `/business`.
+- **Test keys never give free listings**: while `STRIPE_SECRET_KEY` is a test key, test payments are recorded but do **not** make a venue public (the venue page says "Test payment received — listings go live once real payments are switched on"). Only for local development or a demo, set `BILLING_TEST_LISTINGS_LIVE=true` (in `.dev.vars`) to let test payments list venues. Never set it in production.
 
 Nothing has to be created by hand in Stripe besides the webhook and the portal settings: the £10/month Price (and its product, "Christmas Do venue listing") is created on the first checkout and found again by its lookup key `venue_listing_monthly_gbp_1000`. Changing `LISTING_PRICE_PENCE_PER_MONTH` creates a new Price for new subscriptions; existing ones keep the old price until you move them in the Stripe dashboard. Prices are a flat £10 with no VAT line; Stripe Tax (which has its own fees) is a later decision.
 
@@ -59,20 +64,16 @@ Nothing has to be created by hand in Stripe besides the webhook and the portal s
    npx wrangler secret put STRIPE_WEBHOOK_SECRET   # whsec_…
    ```
 
-7. Try it: sign in at `/business`, open a venue you manage, press **Start listing** and pay with the test card **4242 4242 4242 4242**, any future expiry date, any CVC and any postcode. You return to the venue page with "Thank you! Your listing is paid for." In Stripe, **Developers → Webhooks → your endpoint** should show the deliveries answered with 200. A declined card to try: 4000 0000 0000 0002. (The listing card shows a "Test mode" note while test keys are in use. Test-mode listings do make a published venue live, so they behave exactly like real ones.)
+7. Try it: sign in at `/business`, open a venue you manage, press **Start listing** and pay with the test card **4242 4242 4242 4242**, any future expiry date, any CVC and any postcode. You return to the venue page with "Test payment received — listings go live once real payments are switched on", and the listing card shows the test subscription (the venue itself stays out of search). In Stripe, **Developers → Webhooks → your endpoint** should show the deliveries answered with 200. A declined card to try: 4000 0000 0000 0002.
 
-Local development: put the same two values in `.dev.vars` and forward events with the [Stripe CLI](https://docs.stripe.com/stripe-cli): `stripe listen --forward-to localhost:5173/api/stripe/webhook` (it prints its own `whsec_…` to use locally).
+Local development: put the same two values in `.dev.vars` (plus `BILLING_TEST_LISTINGS_LIVE=true` to see test listings go live) and forward events with the [Stripe CLI](https://docs.stripe.com/stripe-cli): `stripe listen --forward-to localhost:5173/api/stripe/webhook` (it prints its own `whsec_…` to use locally).
 
 ### Going live
 
 1. Activate your Stripe account (business and bank details), then switch the dashboard to **Live mode**.
 2. Repeat steps 2–4 in live mode: the live secret key (`sk_live_…`), the customer portal settings, and a new webhook endpoint with the same URL and events (it has its own signing secret).
-3. Replace both secrets: `npx wrangler secret put STRIPE_SECRET_KEY` (live key), `npx wrangler secret put STRIPE_WEBHOOK_SECRET` (live endpoint's secret). Test and live records are stored apart, so test customers are never reused with live keys.
-4. Optionally clear the test-mode records so test listings stop at once (otherwise they simply run out at the end of their test period):
-
-   ```bash
-   npx wrangler d1 execute christmasdo-db --remote --command "DELETE FROM venue_subscriptions WHERE livemode = 0; DELETE FROM billing_checkouts WHERE livemode = 0; DELETE FROM billing_customers WHERE livemode = 0; UPDATE venues SET listing_active_until = (SELECT MAX(entitled_until) FROM venue_subscriptions s WHERE s.venue_id = venues.id), listing_status = CASE WHEN listing_status = 'comped' THEN 'comped' WHEN COALESCE((SELECT MAX(entitled_until) FROM venue_subscriptions s WHERE s.venue_id = venues.id), 0) > unixepoch() * 1000 THEN 'active' ELSE 'inactive' END"
-   ```
+3. Replace both secrets: `npx wrangler secret put STRIPE_SECRET_KEY` (live key), `npx wrangler secret put STRIPE_WEBHOOK_SECRET` (live endpoint's secret). Test and live records are stored apart: test customers are never reused with live keys, test subscriptions never count towards a live listing and don't block a venue from starting a real one. Nothing needs clearing. (To tidy up anyway: `npx wrangler d1 execute christmasdo-db --remote --command "DELETE FROM venue_subscriptions WHERE livemode = 0; DELETE FROM billing_checkouts WHERE livemode = 0; DELETE FROM billing_customers WHERE livemode = 0"`.)
+4. Make sure `BILLING_TEST_LISTINGS_LIVE` is not set on the Worker.
 
 If you ever remove the secrets, checkout and the portal answer 503 again; listings already paid for stay live until their paid period (plus 3 days' grace) ends, and Stripe retries undelivered webhooks for up to 3 days.
 

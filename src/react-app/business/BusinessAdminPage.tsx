@@ -180,8 +180,8 @@ function VenueSearch() {
 
 	const toggleComp = async (venue: ManagedVenueDto) => {
 		try {
-			const { venue: updated } = await compVenue(venue.id, venue.listing.status !== "comped");
-			setVenues((current) => current?.map((item) => item.venue.id === updated.id ? { ...item, venue: updated } : item));
+			await compVenue(venue.id, venue.listing.status !== "comped");
+			search(query.trim()); // reload: comping can change the venue's billing too
 		} catch (caught) {
 			setError(errorMessage(caught, "Could not change the listing."));
 		}
@@ -222,6 +222,13 @@ function VenueSearch() {
 	);
 }
 
+const endedReasonLabel = {
+	duplicate: "cancelled as a duplicate",
+	payer_gone: "cancelled: payer's account or venue deleted",
+	comped: "won't renew (comped)",
+	rejected: "won't renew (not approved)",
+} as const;
+
 /** "Billing: active, renews Fri 18 Dec · paid by x@y (no longer manages it) · test mode". */
 function adminBillingLine(billing: AdminVenue["billing"]): string {
 	if (!billing) return "Billing: never subscribed";
@@ -230,6 +237,10 @@ function adminBillingLine(billing: AdminVenue["billing"]): string {
 		parts[0] += `, ${billing.cancelAtPeriodEnd ? "ends" : "renews"} ${formatTimestamp(billing.currentPeriodEnd)}`;
 	}
 	parts.push(billing.payerEmail ? `paid by ${billing.payerEmail}${billing.payerManagesVenue ? "" : " (no longer manages it)"}` : "payer's account deleted");
+	if (billing.endedReason) parts.push(endedReasonLabel[billing.endedReason]);
+	if (billing.refundStatus === "refunded") parts.push("refunded");
+	if (billing.refundStatus === "failed") parts.push("REFUND FAILED: refund it in Stripe");
+	if (billing.duplicates) parts.push(`${billing.duplicates} duplicate subscription${billing.duplicates === 1 ? "" : "s"} cancelled`);
 	if (billing.testMode) parts.push("test mode");
 	return parts.join(" · ");
 }

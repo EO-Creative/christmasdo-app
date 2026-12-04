@@ -13,6 +13,8 @@ export type WorkerBindings = {
 	STRIPE_SECRET_KEY?: string;
 	/** Signing secret (whsec_…) of the https://christmasdo.app/api/stripe/webhook endpoint. */
 	STRIPE_WEBHOOK_SECRET?: string;
+	/** "true": test-mode subscriptions make listings live (local dev/demos only; never in production). */
+	BILLING_TEST_LISTINGS_LIVE?: string;
 };
 
 /**

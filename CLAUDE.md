@@ -238,18 +238,34 @@ Cloudflare serves `index.html` for unknown navigation paths (`not_found_handling
   A subscription is mapped to a venue only through OUR `billing_checkouts` row (metadata `checkout_id` is a
   pointer, accepted only when the Stripe customer matches). Every event re-reads the subscription from
   Stripe (`syncSubscription`), so replays and out-of-order delivery converge; failures answer 500 and
-  aren't recorded, so Stripe retries.
-- **Entitlement**: active/trialing/past_due → period end + 3 days' grace (no grace once set to cancel);
-  canceled → when it ended; unpaid → period end; incomplete/paused → nothing. `recomputeListingStatement`
-  sets `listing_active_until` = MAX(`entitled_until`) and `listing_status` active/inactive, never touching
-  a comp and never publishing (a venue in review may subscribe; it shows once approved).
+  aren't recorded, so Stripe retries. `canceled`/`incomplete_expired` are terminal: every UPDATE (and
+  the insert's ON CONFLICT) is guarded so a stale read never revives a row.
+- **Entitlement** (`entitledUntil`): Stripe moves the period forward when it bills a renewal, so an unpaid
+  renewal's current period is the UNPAID one. active/trialing → period end + 3 days' grace (no grace once
+  set to cancel); past_due → period START + grace; unpaid → period start; canceled → when it ended;
+  incomplete/paused → nothing. `recomputeListingStatement` sets `listing_active_until` = MAX(`entitled_until`)
+  over rows in the counting mode and `listing_status` active/inactive, never touching a comp and never
+  publishing (a venue in review may subscribe; it shows once approved).
+- **Mode** (`listingMode`): live keys → only live rows count; test keys → NO rows count (test card 4242
+  must not buy a public listing), unless the var `BILLING_TEST_LISTINGS_LIVE="true"` (local dev/demo).
+  The one-per-venue rule and GET /api/billing look at the configured mode only.
+- **One per venue**: a stale open checkout is settled with Stripe (expired, or linked if it was paid)
+  before a new one starts; if a second subscription still gets linked to a venue that has a current one,
+  `syncSubscription` cancels it at once, refunds its latest paid invoice (`payment_intent`/`charge`, via
+  `expand[]=payments` on new API versions) and flags it (`ended_reason = 'duplicate'`, `refund_status`).
+  The same cancel + refund applies when the payer or venue is gone (`'payer_gone'`).
+- **Admin comp / reject** of a venue with a renewing subscription answers 409 naming the payer until the
+  request repeats with `cancelSubscription: true`; then the subscription is set to cancel at period end
+  (`ended_reason` 'comped'/'rejected', shown to the payer as `endingReason`). The client confirms with
+  `window.confirm` (business-api.ts `withBillingConfirmation`).
 - **Ownership**: the subscription stays with the payer. If the payer stops managing the venue, the listing
   continues until they cancel (they still see it in GET /api/billing and the portal; admins see the payer
-  in /api/admin/venues). The new owner can't start a second subscription meanwhile.
-- **Account deletion** cancels (immediately, no proration) every current subscription the account pays
-  for or of a venue deleted with it, and expires its open checkouts, BEFORE the deletion batch; if Stripe
-  can't be reached it answers 503 and nothing is deleted. A checkout paid after the payer or venue is gone
-  is cancelled when its webhook arrives. Rows survive with `user_id`/`venue_id` NULL.
+  in /api/admin/venues). The new owner sees "paid by a previous manager" and can start their own once it ends.
+- **Account deletion** (after the organiser/last-admin checks) expires the account's open checkouts,
+  cancels (immediately, no proration) every current subscription it pays for or of a venue deleted with
+  it, and deletes its Stripe customer, BEFORE the deletion batch; if Stripe can't be reached it answers 503
+  and nothing is deleted. Any subscription that still surfaces with its payer gone (rows keep
+  `user_id`/`venue_id` NULL) is cancelled and refunded on its next event.
 - **Later decisions**: Stripe Tax (extra fees; prices are a flat £10 today, no VAT line) and promotion.
   A paid "promoted" placement would be a separate product: its own subscription rows (or a `kind` column
   on `venue_subscriptions`) feeding a `venues.promoted_until`/`promotion_rank`, written only by billing

@@ -17,6 +17,12 @@ export interface StripeConfig {
 	webhookSecret: string;
 	/** True for live keys (sk_live_/rk_live_); test-mode objects are kept apart by this flag. */
 	livemode: boolean;
+	/**
+	 * Test keys only: whether test-mode subscriptions make listings live. Off unless the var
+	 * BILLING_TEST_LISTINGS_LIVE="true" (local development / demos) — otherwise card 4242 would give
+	 * free public listings while production runs on test keys.
+	 */
+	testListingsLive: boolean;
 }
 
 /** The Stripe configuration, or null when billing isn't set up (either secret missing). */
@@ -24,7 +30,12 @@ export function stripeConfig(env: WorkerBindings): StripeConfig | null {
 	const secretKey = env.STRIPE_SECRET_KEY?.trim();
 	const webhookSecret = env.STRIPE_WEBHOOK_SECRET?.trim();
 	if (!secretKey || !webhookSecret) return null;
-	return { secretKey, webhookSecret, livemode: /^(sk|rk)_live_/.test(secretKey) };
+	return {
+		secretKey,
+		webhookSecret,
+		livemode: /^(sk|rk)_live_/.test(secretKey),
+		testListingsLive: env.BILLING_TEST_LISTINGS_LIVE?.trim() === "true",
+	};
 }
 
 /** A non-2xx answer from Stripe (or a network failure: status 0). Never carries the key. */

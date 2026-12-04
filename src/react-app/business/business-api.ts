@@ -1,10 +1,10 @@
 /** Client calls for /api/business and /api/admin (src/worker/routes/business.ts, admin.ts). */
-import type { AdminVenueBillingDto, BillingOverviewDto } from "../../shared/venue-billing.ts";
+import type { AdminVenueBillingDto, BillingOverviewDto, CheckoutSyncStatus } from "../../shared/venue-billing.ts";
 import type { ManagedVenueDto, VenueClaimDto, VenueProfileFields } from "../../shared/venue-profile.ts";
-import { requestJson } from "../lib/api";
+import { ApiRequestError, requestJson } from "../lib/api";
 
 export type { ManagedVenueDto, VenueClaimDto } from "../../shared/venue-profile.ts";
-export type { AdminVenueBillingDto, BillingOverviewDto, VenueSubscriptionDto } from "../../shared/venue-billing.ts";
+export type { AdminVenueBillingDto, BillingOverviewDto, CheckoutSyncStatus, VenueSubscriptionDto } from "../../shared/venue-billing.ts";
 
 function jsonInit(method: string, json?: unknown): RequestInit {
 	return {
@@ -51,7 +51,7 @@ export const fetchBilling = () => requestJson<BillingOverviewDto>("/api/billing"
 export const startListingCheckout = (venueId: string) =>
 	requestJson<{ url: string }>(`/api/billing/venues/${encodeURIComponent(venueId)}/checkout`, jsonInit("POST"));
 export const syncCheckout = (sessionId: string) =>
-	requestJson<{ status: "open" | "complete" | "expired" }>("/api/billing/checkouts/sync", jsonInit("POST", { sessionId }));
+	requestJson<{ status: CheckoutSyncStatus }>("/api/billing/checkouts/sync", jsonInit("POST", { sessionId }));
 /** The Stripe Billing Portal URL; returns to the venue's editor when `venueId` is given. */
 export const openBillingPortal = (venueId?: string) =>
 	requestJson<{ url: string }>("/api/billing/portal", jsonInit("POST", venueId ? { venueId } : {}));
@@ -60,7 +60,7 @@ export const openBillingPortal = (venueId?: string) =>
 
 export interface AdminVenue {
 	ownerEmail: string | null;
-	/** The venue's latest Stripe subscription (null: never subscribed). */
+	/** The venue's current Stripe subscription, else its latest (null: never subscribed). */
 	billing: AdminVenueBillingDto | null;
 	venue: ManagedVenueDto;
 }
@@ -108,10 +108,27 @@ export const decideClaim = (claimId: string, decision: "approve" | "reject", opt
 	}));
 export const assignVenueOwner = (venueId: string, email: string, overrideLimit = false) =>
 	requestJson<{ venue: ManagedVenueDto }>(`/api/admin/venues/${venueId}/owner`, jsonInit("POST", { email, ...(overrideLimit ? { overrideLimit } : {}) }));
-export const reviewVenue = (venueId: string, decision: "approve" | "reject") =>
-	requestJson<{ venue: ManagedVenueDto }>(`/api/admin/venues/${venueId}/review`, jsonInit("POST", { decision }));
-export const compVenue = (venueId: string, comped: boolean) =>
-	requestJson<{ venue: ManagedVenueDto }>(`/api/admin/venues/${venueId}/comp`, jsonInit("POST", { comped }));
+/**
+ * Runs an admin change that may stop a paying venue's subscription renewing: the server answers 409
+ * naming the payer until confirmed, so the admin is asked and, on OK, it runs again with
+ * `cancelSubscription: true`. Cancelling the prompt rejects with that message.
+ */
+async function withBillingConfirmation<T>(run: (cancelSubscription: boolean) => Promise<T>): Promise<T> {
+	try {
+		return await run(false);
+	} catch (caught) {
+		if (!(caught instanceof ApiRequestError) || caught.status !== 409 || !/Confirm to go ahead/.test(caught.message)) throw caught;
+		if (!window.confirm(caught.message)) throw new ApiRequestError("Nothing changed.", 409);
+		return run(true);
+	}
+}
+
+export const reviewVenue = (venueId: string, decision: "approve" | "reject") => withBillingConfirmation((cancelSubscription) =>
+	requestJson<{ venue: ManagedVenueDto }>(`/api/admin/venues/${venueId}/review`,
+		jsonInit("POST", { decision, ...(cancelSubscription ? { cancelSubscription } : {}) })));
+export const compVenue = (venueId: string, comped: boolean) => withBillingConfirmation((cancelSubscription) =>
+	requestJson<{ venue: ManagedVenueDto }>(`/api/admin/venues/${venueId}/comp`,
+		jsonInit("POST", { comped, ...(cancelSubscription ? { cancelSubscription } : {}) })));
 export const fetchSiteAdmins = () => requestJson<{ admins: SiteAdmin[]; audit: RoleAuditEntry[] }>("/api/admin/site-admins", jsonInit("GET"));
 export const grantSiteAdmin = (email: string) => requestJson("/api/admin/site-admins", jsonInit("POST", { email }));
 export const revokeSiteAdmin = (userId: string) => requestJson(`/api/admin/site-admins/${userId}`, jsonInit("DELETE"));

@@ -22,7 +22,18 @@ export interface VenueSubscriptionDto {
 	cancelAtPeriodEnd: boolean;
 	/** True when the signed-in account pays for it (and so can manage it in the billing portal). */
 	paidByYou: boolean;
+	/** False when the payer no longer manages the venue (a previous manager still paying). */
+	paidByCurrentManager: boolean;
+	/** Set when Christmas Do set it to end: the venue was comped (listed free) or not approved. */
+	endingReason: "comped" | "rejected" | null;
 }
+
+/** Why we ended a subscription (site admins). */
+export type SubscriptionEndedReason = "duplicate" | "payer_gone" | "comped" | "rejected";
+export type RefundStatus = "refunded" | "not_needed" | "failed";
+
+/** POST /api/billing/checkouts/sync */
+export type CheckoutSyncStatus = "complete" | "duplicate" | "cancelled" | "pending" | "open" | "expired";
 
 /** GET /api/billing */
 export interface BillingOverviewDto {
@@ -30,6 +41,11 @@ export interface BillingOverviewDto {
 	configured: boolean;
 	/** Stripe test mode: no real money moves (card 4242 4242 4242 4242). */
 	testMode: boolean;
+	/**
+	 * Test mode only: whether test payments make listings live. False in production on test keys (a test
+	 * payment is recorded but the listing goes live only once real payments are switched on).
+	 */
+	testListingsLive: boolean;
 	pricePencePerMonth: number;
 	/** The account has a Stripe customer in this mode, so "Manage billing" can open the portal. */
 	hasBillingAccount: boolean;
@@ -37,8 +53,13 @@ export interface BillingOverviewDto {
 	subscriptions: VenueSubscriptionDto[];
 }
 
-/** The latest subscription of a venue, for site admins (GET /api/admin/venues). */
+/** The venue's current subscription (else its latest), for site admins (GET /api/admin/venues). */
 export interface AdminVenueBillingDto {
+	/** Why we ended it, and whether its payment was refunded. */
+	endedReason: SubscriptionEndedReason | null;
+	refundStatus: RefundStatus | null;
+	/** Duplicate subscriptions we cancelled for this venue (each refunded unless refundStatus says otherwise). */
+	duplicates: number;
 	status: SubscriptionStatus;
 	currentPeriodEnd: number | null;
 	cancelAtPeriodEnd: boolean;

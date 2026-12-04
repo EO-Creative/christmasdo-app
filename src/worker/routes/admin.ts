@@ -6,9 +6,12 @@
  *   GET    /venues?q=                   venues (latest 100, optional name filter) with listing state and the
  *                                       latest Stripe subscription (status, payer email, payer still manages?)
  *   POST   /claims/:claimId/decision    { decision, transferOwnership?, overrideLimit? } (approve publishes a draft)
- *   POST   /venues/:venueId/review      { decision: "approve" | "reject" } publish (first publish review) / reject
+ *   POST   /venues/:venueId/review      { decision: "approve" | "reject", cancelSubscription? } publish / reject
+ *                                       (rejecting a paying venue: 409 naming the payer until cancelSubscription: true,
+ *                                       which sets the subscription to cancel at period end)
  *   POST   /venues/:venueId/owner       { email, overrideLimit? } make an existing account the owner
- *   POST   /venues/:venueId/comp        { comped: boolean } free listing (listing_status 'comped')
+ *   POST   /venues/:venueId/comp        { comped: boolean, cancelSubscription? } free listing (listing_status 'comped');
+ *                                       comping a paying venue needs the same confirmation as rejecting
  *   GET    /site-admins                 admins + recent role audit
  *   POST   /site-admins                 { email } grant site_admin to an existing account
  *   DELETE /site-admins/:userId         revoke (never the last admin)
@@ -16,7 +19,7 @@
 import { Hono } from "hono";
 import type { AppEnv } from "../types.ts";
 import { normaliseEmail } from "../lib/auth.ts";
-import { adminBillingDto, adminBillingSql } from "../lib/billing.ts";
+import { adminBillingDto, adminBillingSql, endListingForAdminChange } from "../lib/billing.ts";
 import { apiError, noStore, readJsonObject, rejectUnknownKeys, requireDb } from "../lib/http.ts";
 import { countSiteAdmins, MAX_SITE_ADMINS, requireSiteAdmin, roleAuditStatement } from "../lib/site-roles.ts";
 import { isValidUuid } from "../lib/validation.ts";
@@ -94,6 +97,12 @@ function parseOverride(body: Record<string, unknown>): boolean {
 	return body.overrideLimit === true;
 }
 
+/** `cancelSubscription: true` confirms that a comp/rejection may stop a paying venue's subscription renewing. */
+function parseCancelSubscription(body: Record<string, unknown>): boolean {
+	if (body.cancelSubscription !== undefined && typeof body.cancelSubscription !== "boolean") throw apiError(400, "cancelSubscription must be true or false.");
+	return body.cancelSubscription === true;
+}
+
 const venueLimitMessage = `That account already manages ${MAX_VENUES_PER_USER} venues. Approve with “override the limit” if that's intended.`;
 
 adminRoutes.post("/claims/:claimId/decision", async (c) => {
@@ -161,10 +170,13 @@ adminRoutes.post("/venues/:venueId/review", async (c) => {
 	const db = requireDb(c);
 	const venueId = uuidParam(c.req.param("venueId"), "venue");
 	const body = await readJsonObject(c, { maxBytes: 1024 });
-	rejectUnknownKeys(body, ["decision"]);
+	rejectUnknownKeys(body, ["decision", "cancelSubscription"]);
 	if (body.decision !== "approve" && body.decision !== "reject") throw apiError(400, "Decide approve or reject.");
+	const confirmed = parseCancelSubscription(body);
 	const venue = await findVenue(db, venueId);
 	if (!venue) throw apiError(404, "That venue doesn't exist.");
+	// Rejecting a venue someone pays for stops their subscription renewing (409 until the admin confirms).
+	if (body.decision === "reject") await endListingForAdminChange(c, venue.id, "rejected", confirmed);
 	const now = Date.now();
 	if (body.decision === "approve") {
 		await db.prepare(`UPDATE venues SET status = 'published', reviewed_at = ?, review_reason = NULL, changed_since_review = 0, updated_at = ?
@@ -216,10 +228,13 @@ adminRoutes.post("/venues/:venueId/comp", async (c) => {
 	const db = requireDb(c);
 	const venueId = uuidParam(c.req.param("venueId"), "venue");
 	const body = await readJsonObject(c, { maxBytes: 1024 });
-	rejectUnknownKeys(body, ["comped"]);
+	rejectUnknownKeys(body, ["comped", "cancelSubscription"]);
 	if (typeof body.comped !== "boolean") throw apiError(400, "comped must be true or false.");
+	const confirmed = parseCancelSubscription(body);
 	const venue = await findVenue(db, venueId);
 	if (!venue) throw apiError(404, "That venue doesn't exist.");
+	// Comping a venue someone pays for stops their subscription renewing (409 until the admin confirms).
+	if (body.comped) await endListingForAdminChange(c, venue.id, "comped", confirmed);
 	const now = Date.now();
 	// Un-comping falls back to whatever billing last paid for.
 	await db.prepare(`UPDATE venues SET listing_status = CASE WHEN ? THEN 'comped'

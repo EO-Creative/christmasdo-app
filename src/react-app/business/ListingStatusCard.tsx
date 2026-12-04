@@ -14,16 +14,26 @@ import { openBillingPortal, startListingCheckout } from "./business-api";
 
 const longDate = (epochMs: number) => formatLongDate(toIsoDate(new Date(epochMs)));
 
-function describe(venue: ManagedVenueDto, subscription: VenueSubscriptionDto | undefined, now: number, billingReady: boolean, price: string) {
+function describe(venue: ManagedVenueDto, subscription: VenueSubscriptionDto | undefined, now: number, billing: BillingOverviewDto | undefined, price: string) {
 	const { listing } = venue;
+	const billingReady = billing?.configured === true;
 	if (listing.status === "comped") return { state: "Free listing", tone: "pill pill-primary", detail: "Christmas Do is listing this venue at no charge." };
 	if (subscription) {
 		const end = subscription.currentPeriodEnd;
+		if (billing?.testMode && !billing.testListingsLive && !["incomplete", "paused"].includes(subscription.status)) {
+			return { state: "Test payment received", tone: "pill pill-gold", detail: "Listings go live once real payments are switched on." };
+		}
 		switch (subscription.status) {
 			case "active":
 			case "trialing":
 				return subscription.cancelAtPeriodEnd
-					? { state: end ? `Cancels on ${longDate(end)}` : "Cancelling", tone: "pill pill-gold", detail: "Your listing ends then. You can turn renewal back on in Manage billing." }
+					? {
+						state: end ? `Cancels on ${longDate(end)}` : "Cancelling",
+						tone: "pill pill-gold",
+						detail: subscription.endingReason === "rejected"
+							? "This venue wasn’t approved, so the listing won’t renew. You won’t be charged again."
+							: "Your listing ends then. You can turn renewal back on in Manage billing.",
+					}
 					: { state: "Listed", tone: "pill pill-primary", detail: end ? `${price}, renews on ${longDate(end)}.` : `${price}.` };
 			case "past_due":
 			case "unpaid":
@@ -57,7 +67,7 @@ export function ListingStatusCard({ venue, billing }: { venue: ManagedVenueDto; 
 	const price = `${formatMoney(LISTING_PRICE_PENCE_PER_MONTH)} per month`;
 	const subscription = billing?.subscriptions.find((item) => item.venueId === venue.id);
 	const configured = billing?.configured === true;
-	const { state, tone, detail } = describe(venue, subscription, now, configured, price);
+	const { state, tone, detail } = describe(venue, subscription, now, billing, price);
 	const waiting = venue.status !== "published";
 	const canStart = configured && !subscription && venue.listing.status !== "comped" && venue.status !== "rejected" &&
 		!(venue.listing.status === "active" && venue.listing.activeUntil && venue.listing.activeUntil > now);
@@ -89,8 +99,18 @@ export function ListingStatusCard({ venue, billing }: { venue: ManagedVenueDto; 
 						? "Your profile will show in search once our team has reviewed the venue and it’s listed."
 						: "Your profile is saved but hidden from search until the venue is listed."}
 			</p>
+			{subscription?.paidByYou && subscription.endingReason === "comped" && (
+				<p className="business-listing-detail">
+					Christmas Do now lists this venue for free, so your subscription won’t renew
+					{subscription.currentPeriodEnd ? ` after ${longDate(subscription.currentPeriodEnd)}` : ""}. You won’t be charged again.
+				</p>
+			)}
 			{subscription && !subscription.paidByYou && (
-				<p className="business-listing-detail">Another account pays for this listing; they can change or cancel it.</p>
+				<p className="business-listing-detail">
+					{subscription.paidByCurrentManager
+						? "Another manager of this venue pays for this listing; they can change or cancel it."
+						: "This venue’s listing is paid by a previous manager; it continues until they cancel. You can start your own listing once it ends."}
+				</p>
 			)}
 			{(canStart || canManage) && (
 				<div className="business-listing-actions">
